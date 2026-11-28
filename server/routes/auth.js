@@ -117,6 +117,7 @@ async function beginLoginOtp(user, res) {
       email: user.email,
       phone: user.phone || null,
       expiresAt: issued.expiresAt,
+      smsStatus: issued.smsStatus || issued.delivery?.status || null,
       ...(issued.devCode ? { devCode: issued.devCode } : {})
     });
   } catch (err) {

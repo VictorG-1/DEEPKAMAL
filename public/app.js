@@ -467,35 +467,76 @@ async function doLogin(login, password) {
   }
 }
 
+function setLoginMainHidden(hidden) {
+  const card = document.querySelector('.login-card');
+  if (!card) return;
+  card.querySelectorAll('.cred-box, .manual-login, .reg-tabs, .reg-form, .login-sub').forEach((el) => {
+    if (el.id === 'loginOtpHint') return;
+    el.hidden = hidden;
+  });
+  const h2 = card.querySelector('h2');
+  if (h2) h2.hidden = hidden;
+}
+
 function promptLoginOtp(login, password, challenge) {
   return new Promise((resolve, reject) => {
-    openSheet(`
-      <h2>Enter login OTP</h2>
-      <p class="meta">Code sent to ${esc(challenge.targetMasked || 'your phone')}${
-        challenge.devCode ? ` · demo <strong>${esc(challenge.devCode)}</strong>` : ''
-      }${challenge.starterPin ? ` · partner PIN <strong>${esc(challenge.starterPin)}</strong>` : ''}</p>
-      <form id="loginOtpForm">
-        <label>6-digit OTP<input name="code" inputmode="numeric" pattern="\\d{6}" maxlength="6" required autofocus /></label>
-        <button class="btn-primary" type="submit" style="width:100%">Verify & continue</button>
-      </form>`);
+    const panel = document.getElementById('loginOtpPanel');
+    const form = document.getElementById('loginOtpForm');
+    const hint = document.getElementById('loginOtpHint');
+    const errEl = document.getElementById('loginOtpError');
+    const codeInput = document.getElementById('loginOtpCode');
+    if (!panel || !form) {
+      reject(new Error('OTP panel missing'));
+      return;
+    }
+
+    setLoginMainHidden(true);
+    panel.hidden = false;
+    if (errEl) errEl.textContent = '';
+    if (codeInput) {
+      codeInput.value = challenge.devCode || '';
+      codeInput.focus();
+    }
+    const bits = [`Code sent to ${challenge.targetMasked || 'your phone'}`];
+    if (challenge.devCode) bits.push(`OTP ${challenge.devCode}`);
+    if (challenge.starterPin) bits.push(`Partner PIN ${challenge.starterPin}`);
+    if (challenge.smsStatus && challenge.smsStatus !== 'Sent') bits.push(`SMS ${challenge.smsStatus}`);
+    if (hint) hint.textContent = bits.join(' · ');
     if (challenge.devCode) toast(`OTP ${challenge.devCode}`);
     if (challenge.starterPin) toast(`Partner PIN ${challenge.starterPin}`);
-    document.getElementById('loginOtpForm').onsubmit = async (e) => {
+
+    const cleanup = () => {
+      form.onsubmit = null;
+      document.getElementById('loginOtpBack').onclick = null;
+      panel.hidden = true;
+      setLoginMainHidden(false);
+    };
+
+    document.getElementById('loginOtpBack').onclick = () => {
+      cleanup();
+      reject(new Error('OTP cancelled'));
+    };
+
+    form.onsubmit = async (e) => {
       e.preventDefault();
-      const code = new FormData(e.target).get('code');
+      if (errEl) errEl.textContent = '';
+      const code = codeInput?.value || new FormData(form).get('code');
       try {
         setBusy(true, 'Verifying OTP…');
         const payload = { code };
-        if (tenDigitPhone(login)) payload.phone = tenDigitPhone(login);
+        // Prefer identifiers returned by login challenge (email login → phone OTP)
+        if (challenge.phone) payload.phone = challenge.phone;
+        else if (challenge.email) payload.email = challenge.email;
+        else if (tenDigitPhone(login)) payload.phone = tenDigitPhone(login);
         else payload.email = login;
         const data = await API.post('/auth/verify-login-otp', payload);
         API.setSession(data.token, data.user);
-        closeSheet();
+        cleanup();
         await enterApp();
         resolve();
       } catch (err) {
+        if (errEl) errEl.textContent = err.message;
         toast(err.message);
-        reject(err);
       } finally {
         setBusy(false);
       }

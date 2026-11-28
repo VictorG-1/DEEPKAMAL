@@ -72,14 +72,18 @@ async function issueOtp({
   });
 
   const smsOk = preferSms && notify?.status === 'Sent';
-  const demo = !combirdsConfigured() || !smsOk;
+  const envReveal = String(env.OTP_REVEAL || '').trim() === '1';
+  // Seed/demo mobiles (982000000x) are not real handsets — always surface the code
+  const demoPhone = phoneTarget && /^982000000\d$/.test(String(target).replace(/\D/g, '').slice(-10));
+  const reveal = envReveal || demoPhone || !combirdsConfigured() || !smsOk;
 
   return {
     otpId: result.lastInsertRowid,
     expiresAt,
     delivery: notify,
     channel: preferSms ? 'sms' : resolvedChannel,
-    ...(demo ? { devCode: code } : {})
+    smsStatus: notify?.status || null,
+    ...(reveal ? { devCode: code } : {})
   };
 }
 

@@ -265,6 +265,15 @@ body.on-login #loginScreen,
 .reg-tabs .chip { cursor: pointer; }
 .reg-form { margin-top: 4px; }
 .login-form input[inputmode="numeric"] { letter-spacing: .06em; }
+.login-otp-panel {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.login-otp-panel h3 { margin: 0 0 6px; font-size: 1.2rem; }
+.sheet { z-index: 320; }
+.toast { z-index: 330; }
+.busy-bar { z-index: 340; }
 
 /* APP SHELL */
 .app {
