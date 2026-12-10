@@ -13,7 +13,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Sora:wght@500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="styles.css?v=50" />
+    <link rel="stylesheet" href="styles.css?v=51" />
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
   </head>
   <body>
@@ -182,11 +182,13 @@
             <p class="eyebrow" id="eyebrow">DeepKamal</p>
             <h1 id="title">Home</h1>
           </div>
-          <div class="lang-switch topbar-lang" role="group" aria-label="Language">
-            <button type="button" class="lang-btn" data-set-lang="en">EN</button>
-            <button type="button" class="lang-btn" data-set-lang="hi">हिन्दी</button>
+          <div class="topbar-end">
+            <div class="lang-switch topbar-lang" role="group" aria-label="Language">
+              <button type="button" class="lang-btn" data-set-lang="en">EN</button>
+              <button type="button" class="lang-btn" data-set-lang="hi">हिन्दी</button>
+            </div>
+            <div id="topCta"></div>
           </div>
-          <div id="topCta"></div>
         </header>
         <div id="screen" class="screen"></div>
       </section>
@@ -215,16 +217,16 @@
     </div>
     <script>
       if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.register('./sw.js?v=50').catch(() => {});
+        navigator.serviceWorker.register('./sw.js?v=51').catch(() => {});
       }
     </script>
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
-    <script src="i18n.js?v=50"></script>
-    <script src="barcode.js?v=50"></script>
-    <script src="api.js?v=50"></script>
-    <script src="offline.js?v=50"></script>
-    <script src="field.js?v=50"></script>
-    <script src="extras.js?v=50"></script>
-    <script src="app.js?v=50"></script>
+    <script src="i18n.js?v=51"></script>
+    <script src="barcode.js?v=51"></script>
+    <script src="api.js?v=51"></script>
+    <script src="offline.js?v=51"></script>
+    <script src="field.js?v=51"></script>
+    <script src="extras.js?v=51"></script>
+    <script src="app.js?v=51"></script>
   </body>
 </html>

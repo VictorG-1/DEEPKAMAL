@@ -1813,11 +1813,13 @@ function renderPeople() {
       }
       ${
         partners.length
-          ? `<p class="muted" style="padding:8px 12px 0">Promote a partner:
+          ? `<div class="toolbar-row">
+            <label class="muted" for="promoteManagerSel">Promote a partner</label>
             <select id="promoteManagerSel"><option value="">Select partner…</option>${partners
               .map((p) => `<option value="${p.id}">${esc(p.name)} · ${esc(p.phone || p.email || '')}</option>`)
               .join('')}</select>
-            <button class="btn-secondary" type="button" id="promoteManagerBtn">Make manager</button></p>`
+            <button class="btn-secondary" type="button" id="promoteManagerBtn">Make manager</button>
+          </div>`
           : ''
       }
     </div>`

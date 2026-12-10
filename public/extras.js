@@ -51,9 +51,12 @@ window.DKExtras = {
           <p>${esc(w.client)} · ${esc(w.location || '')}</p>
           <p class="muted">Team ${esc(w.team || '—')} · Due ${esc(w.dueDate || '—')} · ${Number(w.photoCount) || 0} photo(s)</p>
           <div class="progress"><span style="width:${Number(w.progress) || 0}%"></span></div>
-          <footer><span>${Number(w.progress) || 0}%</span>
-            <button class="btn-primary" type="button" data-work-gallery="${w.id}">Photos</button>
-            <button class="btn-secondary" type="button" data-work-prog="${w.id}">Update</button>
+          <footer>
+            <span>${Number(w.progress) || 0}%</span>
+            <div class="client-card-actions" style="margin:0">
+              <button class="btn-primary" type="button" data-work-gallery="${w.id}">Photos</button>
+              <button class="btn-secondary" type="button" data-work-prog="${w.id}">Update</button>
+            </div>
           </footer>
         </article>`
       )
