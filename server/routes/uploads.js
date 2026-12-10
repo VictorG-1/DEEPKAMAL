@@ -1,8 +1,10 @@
 const express = require('express');
+const fs = require('fs');
 const multer = require('multer');
 const db = require('../db');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { uploadsDir: resolveUploadsDir } = require('../lib/paths');
+const { insertPhoto, resolveSiteWorkId } = require('../lib/work-photos');
 
 const router = express.Router();
 const uploadsDir = resolveUploadsDir();
@@ -31,23 +33,32 @@ router.post(
   async (req, res) => {
     try {
       const ticketId = req.body.ticketId ? Number(req.body.ticketId) : null;
-      const siteWorkId = req.body.siteWorkId ? Number(req.body.siteWorkId) : null;
+      let siteWorkId = req.body.siteWorkId ? Number(req.body.siteWorkId) : null;
       const photoPath = req.file ? `/uploads/${req.file.filename}` : null;
-      const result = await db
-        .prepare(
-          `INSERT INTO work_evidence (site_work_id, ticket_id, user_id, captured_at, latitude, longitude, notes, photo_path)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-        )
-        .run(
-          siteWorkId,
-          ticketId,
-          req.user.id,
-          req.body.capturedAt || new Date().toISOString(),
-          req.body.latitude != null && req.body.latitude !== '' ? Number(req.body.latitude) : null,
-          req.body.longitude != null && req.body.longitude !== '' ? Number(req.body.longitude) : null,
-          req.body.notes || 'Site evidence',
-          photoPath
-        );
+      let photoData = null;
+      if (req.file?.path) {
+        try {
+          const buf = fs.readFileSync(req.file.path);
+          if (buf.length && buf.length < 2_800_000) {
+            photoData = `data:${req.file.mimetype || 'image/jpeg'};base64,${buf.toString('base64')}`;
+          }
+        } catch (_) {
+          /* keep disk path */
+        }
+      }
+      siteWorkId = await resolveSiteWorkId({ siteWorkId, ticketId });
+      const evidenceId = await insertPhoto({
+        siteWorkId,
+        ticketId,
+        userId: req.user.id,
+        notes: req.body.notes || 'Site evidence',
+        photoData,
+        photoPath,
+        latitude: req.body.latitude,
+        longitude: req.body.longitude,
+        capturedAt: req.body.capturedAt || new Date().toISOString()
+      });
+      const result = { lastInsertRowid: evidenceId };
 
       if (ticketId && String(req.body.complete) === 'true') {
         const t = await db.prepare('SELECT * FROM tickets WHERE id = ?').get(ticketId);

@@ -20,9 +20,13 @@ function looksLikePhone(target) {
   return normalizeIndianMobile(target).ok || /^\+?\d{10,15}$/.test(String(target || '').replace(/\s/g, ''));
 }
 
+function isProdHost() {
+  return Boolean(process.env.VERCEL) || process.env.NODE_ENV === 'production';
+}
+
 /**
  * Create + deliver OTP via Combirds SMS when configured.
- * Returns `devCode` only when SMS is not configured or delivery failed (so ops can still proceed).
+ * Returns `devCode` only for local/dev or when OTP_REVEAL=1 — never as a silent prod fallback.
  */
 async function issueOtp({
   purpose,
@@ -36,6 +40,10 @@ async function issueOtp({
   bodyPrefix = 'Your DeepKamal code is'
 }) {
   if (!target) throw new Error('OTP destination missing (phone/email)');
+  if (typeof queueNotification !== 'function') {
+    throw new Error('Notification sender is unavailable');
+  }
+
   const code = generateCode();
   const expiresAt = expiresInMinutes(10);
   const result = await db
@@ -72,10 +80,23 @@ async function issueOtp({
   });
 
   const smsOk = preferSms && notify?.status === 'Sent';
-  const envReveal = String(env.OTP_REVEAL || '').trim() === '1';
-  // Seed/demo mobiles (982000000x) are not real handsets — always surface the code
+  const envReveal = String(env.OTP_REVEAL || process.env.OTP_REVEAL || '').trim() === '1';
   const demoPhone = phoneTarget && /^982000000\d$/.test(String(target).replace(/\D/g, '').slice(-10));
-  const reveal = envReveal || demoPhone || !combirdsConfigured() || !smsOk;
+
+  // Production: SMS only — never return OTP in API unless OTP_REVEAL=1.
+  // Local/dev: may reveal for demo phones / missing Combirds so testing still works.
+  let reveal = false;
+  if (envReveal) {
+    reveal = true;
+  } else if (!isProdHost()) {
+    reveal = demoPhone || !combirdsConfigured() || !smsOk;
+  } else if (preferSms && !smsOk) {
+    throw new Error(
+      `OTP SMS failed (${notify?.status || 'unknown'}). Check Combirds settings or try again.`
+    );
+  } else if (!preferSms && phoneTarget) {
+    throw new Error('SMS is not configured. Set COMBIRDS_* env vars on the server.');
+  }
 
   return {
     otpId: result.lastInsertRowid,

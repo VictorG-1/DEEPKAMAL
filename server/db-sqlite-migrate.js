@@ -185,6 +185,25 @@ module.exports = function migrateSqlite(db) {
       created_at TEXT DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS complaints (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      code TEXT UNIQUE NOT NULL,
+      customer_user_id INTEGER REFERENCES users(id),
+      client_id INTEGER REFERENCES clients(id),
+      order_id INTEGER,
+      ticket_code TEXT,
+      category TEXT NOT NULL DEFAULT 'Service',
+      subject TEXT NOT NULL,
+      details TEXT,
+      priority TEXT NOT NULL DEFAULT 'Normal',
+      status TEXT NOT NULL DEFAULT 'Open',
+      resolution_notes TEXT,
+      assigned_user_id INTEGER REFERENCES users(id),
+      created_at TEXT DEFAULT (datetime('now')),
+      updated_at TEXT DEFAULT (datetime('now')),
+      closed_at TEXT
+    );
+
     CREATE TABLE IF NOT EXISTS work_evidence (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       site_work_id INTEGER REFERENCES site_works(id),
@@ -452,6 +471,13 @@ module.exports = function migrateSqlite(db) {
   addCol('orders', 'amount_paid', 'REAL DEFAULT 0');
   addCol('tickets', 'quotation_id', 'INTEGER');
   addCol('work_evidence', 'photo_path', 'TEXT');
+  addCol('work_evidence', 'photo_data', 'TEXT');
+  addCol('complaints', 'latitude', 'REAL');
+  addCol('complaints', 'longitude', 'REAL');
+  addCol('complaints', 'location_accuracy', 'REAL');
+  addCol('complaints', 'location_label', 'TEXT');
+  addCol('complaints', 'photo_data', 'TEXT');
+  addCol('complaints', 'close_verified_at', 'TEXT');
   addCol('clients', 'amc_expires', 'TEXT');
   addCol('materials', 'reorder_level', 'REAL DEFAULT 50');
   addCol('inventory_stock', 'reorder_level', 'REAL');
@@ -527,6 +553,84 @@ module.exports = function migrateSqlite(db) {
       expires_at TEXT NOT NULL,
       used_at TEXT,
       attempts INTEGER DEFAULT 0,
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS quotation_files (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      quotation_id INTEGER NOT NULL REFERENCES quotations(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL DEFAULT 'supporting',
+      revision_no INTEGER NOT NULL DEFAULT 1,
+      file_name TEXT NOT NULL,
+      mime_type TEXT,
+      file_data TEXT NOT NULL,
+      notes TEXT,
+      uploaded_by INTEGER REFERENCES users(id),
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS quotation_rooms (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      quotation_id INTEGER NOT NULL REFERENCES quotations(id) ON DELETE CASCADE,
+      room_name TEXT NOT NULL,
+      point_type TEXT NOT NULL DEFAULT 'Electrical point',
+      point_count REAL NOT NULL DEFAULT 0,
+      rate_per_point REAL NOT NULL DEFAULT 0,
+      amount REAL NOT NULL DEFAULT 0,
+      notes TEXT,
+      sort_order INTEGER DEFAULT 0,
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+  `);
+  addCol('quotations', 'pricing_mode', "TEXT DEFAULT 'with_material'");
+  addCol('quotations', 'drawing_notes', 'TEXT');
+  addCol('clients', 'billing_mode', "TEXT DEFAULT 'standard'");
+  addCol('invoices', 'invoice_kind', "TEXT DEFAULT 'tax'");
+  addCol('invoices', 'milestone_label', 'TEXT');
+  addCol('invoices', 'milestone_pct', 'REAL');
+  addCol('invoices', 'certified_amount', 'REAL');
+  addCol('invoices', 'previous_billed', 'REAL DEFAULT 0');
+  addCol('invoices', 'ra_number', 'INTEGER');
+  addCol('invoices', 'site_details', 'TEXT');
+  addCol('invoices', 'discount_pct', 'REAL DEFAULT 0');
+  addCol('invoices', 'discount_amount', 'REAL DEFAULT 0');
+  addCol('attendance', 'hajiri', 'REAL');
+  addCol('attendance', 'crew_count', 'REAL DEFAULT 1');
+  addCol('attendance', 'work_done', 'TEXT');
+  addCol('attendance', 'site_label', 'TEXT');
+  addCol('attendance', 'advance_amount', 'REAL DEFAULT 0');
+  addCol('quotation_items', 'discount_pct', 'REAL DEFAULT 0');
+  addCol('users', 'hidden_in_attendance', 'INTEGER DEFAULT 0');
+  addCol('users', 'department', 'TEXT');
+  addCol('users', 'ta_rate', 'REAL DEFAULT 0');
+  addCol('quotations', 'revision_note', 'TEXT');
+  addCol('quotations', 'revision_by', 'TEXT');
+  addCol('attendance', 'ta_flag', 'INTEGER DEFAULT 0');
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS partner_documents (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      file_name TEXT,
+      mime TEXT,
+      data TEXT,
+      uploaded_by INTEGER REFERENCES users(id),
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+  `);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS account_notes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      code TEXT NOT NULL,
+      note_type TEXT NOT NULL,
+      party_type TEXT NOT NULL,
+      party_id INTEGER NOT NULL,
+      invoice_id INTEGER REFERENCES invoices(id) ON DELETE SET NULL,
+      po_id INTEGER REFERENCES purchase_orders(id) ON DELETE SET NULL,
+      note_date TEXT NOT NULL DEFAULT (date('now')),
+      amount REAL NOT NULL,
+      gst_pct REAL NOT NULL DEFAULT 0,
+      tax_amount REAL NOT NULL DEFAULT 0,
+      reason TEXT,
+      created_by INTEGER REFERENCES users(id),
       created_at TEXT DEFAULT (datetime('now'))
     );
   `);

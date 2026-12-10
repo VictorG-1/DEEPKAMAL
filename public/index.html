@@ -13,7 +13,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Sora:wght@500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="styles.css?v=23" />
+    <link rel="stylesheet" href="styles.css?v=50" />
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
   </head>
   <body>
@@ -22,72 +22,139 @@
       <div class="login-hero">
         <img src="deepkamal-logo-cropped.png" alt="DeepKamal" class="login-logo" />
         <p class="login-brand">DeepKamal</p>
-        <h1>Electrical & fire-safety ops, from booking to dispatch</h1>
-        <p>One workspace for customers, partners, and the Borivali field team.</p>
+        <h1 data-i18n="heroTitle">Electrical & fire-safety ops, from booking to dispatch</h1>
+        <p data-i18n="heroSub">One workspace for customers, partners, and the Borivali field team.</p>
       </div>
       <div class="login-card">
-        <h2>Sign in</h2>
-        <p class="login-sub">Use email or <strong>10-digit mobile</strong> + password. OTP is sent to your mobile.</p>
-        <div class="cred-box">
-          <button type="button" class="cred quick-login" data-email="owner@deepkamal.in" data-pass="DeepKamal@1"><strong>Owner</strong><span>owner@deepkamal.in</span></button>
-          <button type="button" class="cred quick-login" data-email="manager@deepkamal.in" data-pass="DeepKamal@1"><strong>Manager</strong><span>manager@deepkamal.in</span></button>
-          <button type="button" class="cred quick-login" data-email="partner@deepkamal.in" data-pass="DeepKamal@1"><strong>Partner</strong><span>partner@deepkamal.in · 9820000003</span></button>
-          <button type="button" class="cred quick-login" data-email="customer@deepkamal.in" data-pass="DeepKamal@1"><strong>Customer</strong><span>customer@deepkamal.in · 9820000004</span></button>
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button type="button" class="lang-btn" data-set-lang="en">EN</button>
+          <button type="button" class="lang-btn" data-set-lang="hi">हिन्दी</button>
         </div>
-        <details class="manual-login" open>
-          <summary>Email / mobile login</summary>
-          <form id="loginForm" class="login-form">
-            <label>Email or 10-digit mobile
-              <input id="loginEmail" type="text" inputmode="email" autocomplete="username" value="owner@deepkamal.in" required />
-            </label>
-            <label>Password / partner PIN
-              <input id="loginPassword" type="text" autocomplete="current-password" value="DeepKamal@1" required />
-            </label>
-            <p class="form-error" id="loginError" role="alert"></p>
-            <button class="btn-primary" type="submit">Continue</button>
-          </form>
-        </details>
-        <div class="reg-tabs" role="tablist">
-          <button type="button" class="chip active" data-reg-tab="customer">New customer</button>
-          <button type="button" class="chip" data-reg-tab="partner">New partner</button>
+        <div class="login-steps" id="loginSteps">
+          <!-- Step 1: choose role -->
+          <section class="login-step" data-login-step="choose-role">
+            <h2 data-i18n="whoAreYou">Choose your portal</h2>
+            <p class="login-sub" data-i18n="pickPortal">Each role has its own login link — bookmark the one you use.</p>
+            <div class="role-grid" role="list">
+              <a class="role-tile" href="/owner" data-login-role="admin">
+                <strong data-i18n="owner">Owner</strong>
+                <span data-i18n="ownerDesc">Full ops control</span>
+                <em class="portal-link">/owner</em>
+              </a>
+              <a class="role-tile" href="/manager" data-login-role="manager">
+                <strong data-i18n="manager">Manager</strong>
+                <span data-i18n="managerDesc">Dispatch &amp; crew</span>
+                <em class="portal-link">/manager</em>
+              </a>
+              <a class="role-tile" href="/partner" data-login-role="resource">
+                <strong data-i18n="partner">Partner</strong>
+                <span data-i18n="partnerDesc">Field technician</span>
+                <em class="portal-link">/partner</em>
+              </a>
+              <a class="role-tile" href="/customer" data-login-role="customer">
+                <strong data-i18n="customer">Customer</strong>
+                <span data-i18n="customerDesc">Book &amp; track jobs</span>
+                <em class="portal-link">/customer</em>
+              </a>
+            </div>
+          </section>
+
+          <!-- Step 2: sign in for selected role -->
+          <section class="login-step" data-login-step="sign-in" hidden>
+            <button type="button" class="login-step-back" data-auth-back="choose-role" data-i18n="roles">← Roles</button>
+            <h2 id="signInTitle">Sign in</h2>
+            <p class="login-sub" id="signInSub">Sign in with <strong>password</strong> or <strong>OTP</strong> — pick one.</p>
+            <button type="button" class="cred demo-login" id="demoLoginBtn" hidden>
+              <strong id="demoLoginLabel" data-i18n="tryDemo">Try demo</strong>
+              <span id="demoLoginHint"></span>
+            </button>
+            <div class="auth-method-tabs" role="tablist" aria-label="Sign-in method">
+              <button type="button" class="chip active" data-auth-method="password" data-i18n="password">Password</button>
+              <button type="button" class="chip" data-auth-method="otp" data-i18n="otp">OTP</button>
+            </div>
+            <form id="loginForm" class="login-form">
+              <label><span data-i18n="emailOrMobile">Email or 10-digit mobile</span>
+                <input id="loginEmail" type="text" inputmode="email" autocomplete="username" required />
+              </label>
+              <label id="loginPasswordLabel"><span id="loginPasswordCaption">Password</span>
+                <span class="password-field">
+                  <input id="loginPassword" type="password" autocomplete="current-password" />
+                  <button type="button" class="password-toggle" data-toggle-password="loginPassword" aria-label="Show password" title="Show password" data-i18n="show">Show</button>
+                </span>
+              </label>
+              <p class="form-error" id="loginError" role="alert"></p>
+              <button class="btn-primary" type="submit" id="loginSubmitBtn">Sign in</button>
+            </form>
+            <p class="login-switch" id="registerSwitch" hidden>
+              <span data-i18n="newHere">New here?</span>
+              <button type="button" class="link-btn" id="goRegisterBtn" data-i18n="createAccount">Create account</button>
+            </p>
+          </section>
+
+          <!-- Step 3a: customer registration -->
+          <section class="login-step" data-login-step="register-customer" hidden>
+            <button type="button" class="login-step-back" data-auth-back="sign-in" data-i18n="backToSignIn">← Sign in</button>
+            <h2 data-i18n="customerRegistration">Customer registration</h2>
+            <p class="login-sub" data-i18n="customerRegSub">Create your booking profile. We’ll verify with OTP on your mobile.</p>
+            <form id="registerCustomerForm" class="login-form">
+              <label><span data-i18n="fullName">Full name</span><input name="name" required autocomplete="name" placeholder="Your name" /></label>
+              <label><span data-i18n="mobile10">10-digit mobile</span><input name="phone" required inputmode="numeric" pattern="[6-9][0-9]{9}" maxlength="10" placeholder="98XXXXXXXX" /></label>
+              <label><span data-i18n="emailOptional">Email (optional)</span><input name="email" type="email" autocomplete="email" placeholder="you@email.com" /></label>
+              <label><span data-i18n="serviceAddress">Service address</span><input name="address" placeholder="Building, area, city" /></label>
+              <label><span data-i18n="passwordMin6">Password (min 6)</span>
+                <span class="password-field">
+                  <input name="password" type="password" minlength="6" required autocomplete="new-password" id="regCustomerPassword" />
+                  <button type="button" class="password-toggle" data-toggle-password="regCustomerPassword" aria-label="Show password" title="Show password" data-i18n="show">Show</button>
+                </span>
+              </label>
+              <p class="form-error" id="regCustomerError" role="alert"></p>
+              <button class="btn-primary" type="submit" data-i18n="createCustomerProfile">Create customer profile</button>
+            </form>
+          </section>
+
+          <!-- Step 3b: partner registration -->
+          <section class="login-step" data-login-step="register-partner" hidden>
+            <button type="button" class="login-step-back" data-auth-back="sign-in" data-i18n="backToSignIn">← Sign in</button>
+            <h2 data-i18n="partnerRegistration">Partner registration</h2>
+            <p class="login-sub" data-i18n="partnerRegSub">Join as a field partner. OTP verifies your mobile; PIN is optional.</p>
+            <form id="registerPartnerForm" class="login-form">
+              <label><span data-i18n="fullName">Full name</span><input name="name" required autocomplete="name" placeholder="Technician name" /></label>
+              <label><span data-i18n="mobile10">10-digit mobile</span><input name="phone" required inputmode="numeric" pattern="[6-9][0-9]{9}" maxlength="10" placeholder="98XXXXXXXX" /></label>
+              <label><span data-i18n="emailOptional">Email (optional)</span><input name="email" type="email" autocomplete="email" /></label>
+              <label><span data-i18n="workType">Work type</span>
+                <select name="engagementType">
+                  <option value="daily_wage" data-i18n="dailyWage">Daily wage</option>
+                  <option value="contract" data-i18n="contract">Contract</option>
+                </select>
+              </label>
+              <label><span data-i18n="passwordMin6">Password (min 6)</span>
+                <span class="password-field">
+                  <input name="password" type="password" minlength="6" required autocomplete="new-password" id="regPartnerPassword" />
+                  <button type="button" class="password-toggle" data-toggle-password="regPartnerPassword" aria-label="Show password" title="Show password" data-i18n="show">Show</button>
+                </span>
+              </label>
+              <label><span data-i18n="pinOptional">PIN 4–6 digits (optional)</span><input name="pin" inputmode="numeric" pattern="\d{4,6}" maxlength="6" placeholder="Auto if blank" /></label>
+              <p class="form-error" id="regPartnerError" role="alert"></p>
+              <button class="btn-primary" type="submit" data-i18n="createPartnerProfile">Create partner profile</button>
+            </form>
+          </section>
+
+          <!-- Step 4: OTP -->
+          <section class="login-step" data-login-step="otp" hidden>
+            <button type="button" class="login-step-back" id="loginOtpBack" data-i18n="back">← Back</button>
+            <h2 data-i18n="enterOtp">Enter OTP</h2>
+            <p class="login-sub" id="loginOtpHint" data-i18n="otpSentMobile">We sent a 6-digit code by SMS to your mobile.</p>
+            <form id="loginOtpForm" class="login-form">
+              <label><span data-i18n="otpFromSms">6-digit OTP from SMS</span>
+                <input id="loginOtpCode" name="code" inputmode="numeric" pattern="\d{6}" maxlength="6" required autocomplete="one-time-code" />
+              </label>
+              <p class="form-error" id="loginOtpError" role="alert"></p>
+              <button class="btn-primary" type="submit" data-i18n="verifyContinue">Verify &amp; continue</button>
+              <button class="btn-secondary" type="button" id="loginOtpResend" style="width:100%;margin-top:8px" data-i18n="resendSms">Resend SMS</button>
+            </form>
+          </section>
         </div>
-        <form id="registerCustomerForm" class="login-form reg-form">
-          <label>Full name<input name="name" required autocomplete="name" placeholder="Your name" /></label>
-          <label>10-digit mobile<input name="phone" required inputmode="numeric" pattern="[6-9][0-9]{9}" maxlength="10" placeholder="98XXXXXXXX" /></label>
-          <label>Email (optional)<input name="email" type="email" autocomplete="email" placeholder="you@email.com" /></label>
-          <label>Service address<input name="address" placeholder="Building, area, city" /></label>
-          <label>Password (min 6)<input name="password" type="password" minlength="6" required autocomplete="new-password" /></label>
-          <p class="form-error" id="regCustomerError" role="alert"></p>
-          <button class="btn-primary" type="submit">Create customer profile</button>
-        </form>
-        <form id="registerPartnerForm" class="login-form reg-form" hidden>
-          <label>Full name<input name="name" required autocomplete="name" placeholder="Technician name" /></label>
-          <label>10-digit mobile<input name="phone" required inputmode="numeric" pattern="[6-9][0-9]{9}" maxlength="10" placeholder="98XXXXXXXX" /></label>
-          <label>Email (optional)<input name="email" type="email" autocomplete="email" /></label>
-          <label>Work type
-            <select name="engagementType">
-              <option value="daily_wage">Daily wage</option>
-              <option value="contract">Contract</option>
-            </select>
-          </label>
-          <label>Password (min 6)<input name="password" type="password" minlength="6" required autocomplete="new-password" /></label>
-          <label>PIN 4–6 digits (optional)<input name="pin" inputmode="numeric" pattern="\d{4,6}" maxlength="6" placeholder="Auto if blank" /></label>
-          <p class="form-error" id="regPartnerError" role="alert"></p>
-          <button class="btn-primary" type="submit">Create partner profile</button>
-        </form>
-        <div id="loginOtpPanel" class="login-otp-panel" hidden>
-          <h3>Enter OTP</h3>
-          <p class="login-sub" id="loginOtpHint">We sent a code to your mobile.</p>
-          <form id="loginOtpForm" class="login-form">
-            <label>6-digit OTP
-              <input id="loginOtpCode" name="code" inputmode="numeric" pattern="\d{6}" maxlength="6" required autocomplete="one-time-code" />
-            </label>
-            <p class="form-error" id="loginOtpError" role="alert"></p>
-            <button class="btn-primary" type="submit">Verify & continue</button>
-            <button class="btn-secondary" type="button" id="loginOtpBack" style="width:100%;margin-top:8px">Back</button>
-          </form>
-        </div>
-        <p class="db-status" id="dbStatus">Checking database…</p>
+        <p class="db-status" id="dbStatus" data-i18n="checkingDb">Checking database…</p>
       </div>
     </div>
 
@@ -104,7 +171,7 @@
             <strong id="whoName">—</strong>
             <small id="whoRole">—</small>
           </div>
-          <button type="button" id="logoutBtn" class="btn-logout" title="Log out">Log out</button>
+          <button type="button" id="logoutBtn" class="btn-logout" title="Log out" data-i18n="logOut">Log out</button>
         </div>
       </aside>
       <section class="main">
@@ -114,6 +181,10 @@
           <div class="topbar-title">
             <p class="eyebrow" id="eyebrow">DeepKamal</p>
             <h1 id="title">Home</h1>
+          </div>
+          <div class="lang-switch topbar-lang" role="group" aria-label="Language">
+            <button type="button" class="lang-btn" data-set-lang="en">EN</button>
+            <button type="button" class="lang-btn" data-set-lang="hi">हिन्दी</button>
           </div>
           <div id="topCta"></div>
         </header>
@@ -130,17 +201,30 @@
     </div>
 
     <div id="toast" class="toast" hidden></div>
+    <div id="opsPopup" class="ops-popup" hidden>
+      <div class="ops-popup-card">
+        <button type="button" class="sheet-close" id="opsPopupClose">×</button>
+        <h2>Needs attention</h2>
+        <div id="opsPopupBody"></div>
+        <div class="ops-popup-actions">
+          <button type="button" class="btn-secondary" id="opsPopupTickets">Tickets</button>
+          <button type="button" class="btn-secondary" id="opsPopupComplaints">Complaints</button>
+          <button type="button" class="btn-primary" id="opsPopupDismiss">OK</button>
+        </div>
+      </div>
+    </div>
     <script>
       if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.register('./sw.js?v=23').catch(() => {});
+        navigator.serviceWorker.register('./sw.js?v=50').catch(() => {});
       }
     </script>
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
-    <script src="barcode.js?v=23"></script>
-    <script src="api.js?v=23"></script>
-    <script src="offline.js?v=23"></script>
-    <script src="field.js?v=23"></script>
-    <script src="extras.js?v=23"></script>
-    <script src="app.js?v=23"></script>
+    <script src="i18n.js?v=50"></script>
+    <script src="barcode.js?v=50"></script>
+    <script src="api.js?v=50"></script>
+    <script src="offline.js?v=50"></script>
+    <script src="field.js?v=50"></script>
+    <script src="extras.js?v=50"></script>
+    <script src="app.js?v=50"></script>
   </body>
 </html>

@@ -49,9 +49,10 @@ window.DKExtras = {
         (w) => `<article class="service-card">
           <h3>${esc(w.title)}</h3>
           <p>${esc(w.client)} · ${esc(w.location || '')}</p>
-          <p class="muted">Team ${esc(w.team || '—')} · Due ${esc(w.dueDate || '—')}</p>
+          <p class="muted">Team ${esc(w.team || '—')} · Due ${esc(w.dueDate || '—')} · ${Number(w.photoCount) || 0} photo(s)</p>
           <div class="progress"><span style="width:${Number(w.progress) || 0}%"></span></div>
           <footer><span>${Number(w.progress) || 0}%</span>
+            <button class="btn-primary" type="button" data-work-gallery="${w.id}">Photos</button>
             <button class="btn-secondary" type="button" data-work-prog="${w.id}">Update</button>
           </footer>
         </article>`
@@ -89,6 +90,91 @@ window.DKExtras = {
         .join('') || '<div class="empty"><h3>No feedback yet</h3></div>'}</div></div>`;
   },
 
+  renderComplaints() {
+    const role = API.user?.role;
+    const isCustomer = role === 'customer';
+    const isOps = role === 'admin' || role === 'manager';
+    document.getElementById('eyebrow').textContent = isCustomer ? 'Support' : 'Customer care';
+    document.getElementById('title').textContent = 'Complaints';
+    document.getElementById('topCta').innerHTML = isCustomer
+      ? `<button class="btn-primary" type="button" id="newComplaintBtn">+ New complaint</button>`
+      : isOps
+        ? `<button class="btn-primary" type="button" id="newComplaintBtn">+ Complaint</button>
+           <button class="btn-secondary" type="button" id="refreshComplaintsBtn">Refresh</button>`
+        : '';
+    const rows = state.complaints || [];
+    const open = rows.filter((c) => c.status === 'Open' || c.status === 'In progress').length;
+    return `
+      <div class="metrics">
+        <article class="metric"><span>Total</span><strong>${rows.length}</strong></article>
+        <article class="metric"><span>Open</span><strong>${open}</strong></article>
+        ${isOps ? `<article class="metric"><span>Resolved</span><strong>${rows.filter((c) => c.status === 'Resolved' || c.status === 'Closed').length}</strong></article>` : ''}
+      </div>
+      <div class="panel">
+        <div class="panel-h"><div><h2>${isCustomer ? 'Your complaints' : 'All complaints'}</h2>
+        <p>${isCustomer ? 'File an issue about service, billing, delay, or partner conduct.' : 'Owner/manager inbox — update status and add resolution notes.'}</p></div></div>
+        <div class="list">${
+          rows
+            .map((c) => {
+              const meta = [
+                c.category,
+                c.priority,
+                c.customerName && !isCustomer ? c.customerName : null,
+                c.createdAt ? String(c.createdAt).slice(0, 10) : null,
+                c.latitude != null && c.longitude != null
+                  ? `${Number(c.latitude).toFixed(5)}, ${Number(c.longitude).toFixed(5)}`
+                  : null
+              ]
+                .filter(Boolean)
+                .join(' · ');
+              const mapHref =
+                c.latitude != null && c.longitude != null
+                  ? `https://www.openstreetmap.org/?mlat=${encodeURIComponent(c.latitude)}&mlon=${encodeURIComponent(c.longitude)}#map=17/${encodeURIComponent(c.latitude)}/${encodeURIComponent(c.longitude)}`
+                  : null;
+              const photo = c.hasPhoto || c.photoData
+                ? `<button type="button" class="complaint-thumb-btn" data-complaint-photo="${c.id}" title="View photo">${
+                    c.photoData
+                      ? `<img class="complaint-thumb" src="${esc(c.photoData)}" alt="Complaint photo" />`
+                      : `<span class="complaint-thumb-ph">Photo</span>`
+                  }</button>`
+                : '';
+              const loc = mapHref
+                ? `<a class="complaint-map-link" href="${esc(mapHref)}" target="_blank" rel="noopener">Open pin map</a>${
+                    c.locationLabel ? ` <small>${esc(c.locationLabel)}</small>` : ''
+                  }`
+                : '';
+              const actions = isCustomer
+                ? ''
+                : `<div class="row-actions">
+                    <select data-complaint-status="${c.id}" data-prev-status="${esc(c.status)}" aria-label="Status">
+                      ${['Open', 'In progress', 'Resolved', 'Closed']
+                        .map((s) => `<option value="${s}" ${c.status === s ? 'selected' : ''}>${s}</option>`)
+                        .join('')}
+                    </select>
+                    <button type="button" class="btn-secondary" data-complaint-note="${c.id}">Notes</button>
+                    ${API.user?.role === 'admin' ? `<button type="button" class="btn-secondary" data-complaint-att="${c.id}">Attendance</button>` : ''}
+                  </div>`;
+              return `<div class="row complaint-row">
+                ${photo}
+                <div class="complaint-body">
+                  <strong>${esc(c.code)} · ${esc(c.subject)}</strong>
+                  <small>${esc(meta)}</small>
+                  ${c.details ? `<small>${esc(c.details)}</small>` : ''}
+                  ${loc}
+                  ${c.resolutionNotes ? `<small>Resolution: ${esc(c.resolutionNotes)}</small>` : ''}
+                  ${c.closeVerifiedAt && c.status === 'Closed' ? `<small>Close OTP verified</small>` : ''}
+                </div>
+                <div>${badge(c.status)}${actions}</div>
+              </div>`;
+            })
+            .join('') ||
+          `<div class="empty"><h3>No complaints yet</h3><p>${
+            isCustomer ? 'Tap + New complaint if something went wrong.' : 'Customer-filed issues will show here.'
+          }</p></div>`
+        }</div>
+      </div>`;
+  },
+
   renderCustomerQuotes() {
     document.getElementById('eyebrow').textContent = 'Commercial';
     document.getElementById('title').textContent = 'My quotations';
@@ -100,7 +186,7 @@ window.DKExtras = {
     return `<div class="list panel">${rows
       .map(
         (q) => `<div class="row quote-row" data-open-quote="${q.id}">
-          <div><strong>${esc(q.code)}</strong><small>${esc(q.title || q.scope)} · Due ${esc(q.validUntil || '—')}</small></div>
+          <div><strong>${esc(q.code)}</strong><small>${esc(q.title || q.scope)} · Due ${esc(q.validUntil || '—')}${q.fileCount ? ` · ${q.fileCount} file(s)` : ''} · Rev ${q.revision || 1}</small></div>
           <div><strong>${money(q.amount)}</strong> ${badge(q.status)}</div>
         </div>`
       )
@@ -157,8 +243,10 @@ window.DKExtras = {
   renderInvoices() {
     document.getElementById('eyebrow').textContent = 'Finance';
     document.getElementById('title').textContent = 'Invoices & AR';
-    document.getElementById('topCta').innerHTML = '';
+    document.getElementById('topCta').innerHTML = `
+      <button class="btn-secondary" type="button" id="addAccountNote">+ Debit / credit note</button>`;
     const rows = state.invoices || [];
+    const notes = state.accountNotes || [];
     return `
       <div class="metrics">
         <article class="metric"><span>Receivables</span><strong>${money(state.receivables || 0)}</strong></article>
@@ -169,7 +257,7 @@ window.DKExtras = {
         <tbody>${rows
           .map(
             (i) => `<tr>
-            <td><strong>${esc(i.code)}</strong><div class="muted">${badge(i.status)}</div></td>
+            <td><strong>${esc(i.code)}</strong><div class="muted">${badge(i.status)}${i.invoiceKind === 'ra' ? ` · ${badge(i.milestoneLabel || 'RA')}` : ''}${i.quotationCode ? ` · from ${esc(i.quotationCode)}` : ''}</div></td>
             <td>${esc(i.client)}</td>
             <td>${esc(i.dueDate || '—')}</td>
             <td>${money(i.amount)}</td>
@@ -180,10 +268,23 @@ window.DKExtras = {
               <button class="btn-secondary" data-inv-pdf="${i.id}">PDF</button>
               ${['Unpaid', 'Partial'].includes(i.status) ? `<button class="btn-secondary" data-inv-pay="${i.id}">Pay</button>` : ''}
               ${i.status !== 'CreditNote' ? `<button class="btn-secondary" data-inv-cn="${i.id}">Credit note</button>` : ''}
+              ${i.status !== 'CreditNote' ? `<button class="btn-secondary" data-inv-dn="${i.id}">Debit note</button>` : ''}
             </td></tr>`
           )
           .join('')}</tbody></table></div>
-      <div class="panel"><p class="muted" style="margin:0">Create a tax invoice from any approved quotation detail with <strong>Make invoice</strong>.</p></div>`;
+      <div class="panel"><div class="panel-h"><div><h2>Debit &amp; credit notes</h2><p>Clients and vendors · GST 0% or 18%</p></div>
+        <button class="btn-secondary" type="button" id="refreshAccountNotes">Refresh</button></div>
+        <div class="list">${notes.length
+          ? notes
+              .map(
+                (n) =>
+                  `<div class="row"><div><strong>${esc(n.code)} · ${esc(n.noteType)} · ${esc(n.partyType)}</strong>
+                  <small>${esc(n.partyName || '')} · ${money(n.total)} · GST ${n.gstPct}%${n.reason ? ' · ' + esc(n.reason) : ''}</small></div>
+                  <div>${badge(n.noteType)}</div></div>`
+              )
+              .join('')
+          : '<div class="empty"><h3>No notes yet</h3><p>Create debit/credit notes for clients or vendors.</p></div>'}</div></div>
+      <div class="panel"><p class="muted" style="margin:0">Full tax invoice or <strong>RA / milestone bill</strong> from quotation detail. Running Account clients can be billed progressively.</p></div>`;
   },
 
   renderProcurement() {
@@ -191,10 +292,25 @@ window.DKExtras = {
     document.getElementById('title').textContent = 'Vendors & PO';
     document.getElementById('topCta').innerHTML = `
       <button class="btn-secondary" type="button" id="addVendor">+ Vendor</button>
+      <button class="btn-secondary" type="button" id="addVendorNote">+ Vendor note</button>
       <button class="btn-primary" type="button" id="addPo">+ Purchase order</button>`;
     const vendors = state.vendors || [];
     const orders = state.purchaseOrders || [];
     const sug = state.reorderSuggestions || [];
+    const vq = String(state.vendorSearch || '')
+      .trim()
+      .toLowerCase();
+    const filteredVendors = vendors.filter(
+      (v) =>
+        !vq ||
+        String(v.name || '')
+          .toLowerCase()
+          .includes(vq) ||
+        String(v.phone || '').includes(vq) ||
+        String(v.gstin || '')
+          .toLowerCase()
+          .includes(vq)
+    );
     return `
       <div class="panel"><div class="panel-h"><div><h2>Reorder suggestions</h2><p>Below reorder level</p></div></div>
         <div class="list">${sug
@@ -204,8 +320,10 @@ window.DKExtras = {
               `<div class="row"><div><strong>${esc(s.name)}</strong><small>${esc(s.sku)} · stock ${s.qty} / reorder ${s.reorderLevel}</small></div><span>Buy ${s.suggestQty}</span></div>`
           )
           .join('') || '<div class="empty"><h3>Stock healthy</h3></div>'}</div></div>
-      <div class="panel"><div class="panel-h"><div><h2>Vendors</h2></div></div>
-        <div class="list">${vendors.map((v) => `<div class="row"><div><strong>${esc(v.name)}</strong><small>${esc(v.phone || '')} · ${esc(v.gstin || '')}</small></div></div>`).join('')}</div></div>
+      <div class="panel"><div class="panel-h"><div><h2>Vendors</h2><p>Search then raise PO</p></div></div>
+        <input class="search" id="vendorSearch" type="search" placeholder="Search vendor name / phone / GSTIN…" value="${esc(state.vendorSearch || '')}" />
+        <div class="list">${filteredVendors.map((v) => `<div class="row"><div><strong>${esc(v.name)}</strong><small>${esc(v.phone || '')} · ${esc(v.gstin || '')}</small></div>
+          <button type="button" class="btn-secondary" data-po-vendor="${v.id}">PO</button></div>`).join('') || '<div class="empty"><h3>No vendors</h3></div>'}</div></div>
       <div class="panel table-wrap"><div class="panel-h"><div><h2>Purchase orders</h2></div></div>
         <table><thead><tr><th>PO</th><th>Vendor</th><th>Total</th><th>Status</th><th></th></tr></thead>
         <tbody>${orders
@@ -263,6 +381,12 @@ window.DKExtras = {
         render();
       };
     });
+    document.querySelectorAll('[data-work-gallery]').forEach((btn) => {
+      btn.onclick = () => {
+        const w = (state.works || []).find((x) => String(x.id) === String(btn.dataset.workGallery));
+        this.openWorkGallery({ workId: btn.dataset.workGallery, title: w ? `${w.title} · ${w.client || ''}` : 'Site photos' });
+      };
+    });
     document.querySelectorAll('[data-work-prog]').forEach((btn) => {
       btn.onclick = async () => {
         const progress = Number(prompt('Progress %', '50'));
@@ -306,14 +430,59 @@ window.DKExtras = {
       }
     });
     document.getElementById('makeInvoice')?.addEventListener('click', async () => {
+      const quoteId = state.quoteViewId || state.quoteDetail?.id;
+      if (!quoteId) return toast('Open a quotation first');
       try {
-        const data = await API.post(`/invoices/from-quotation/${state.quoteViewId}`);
+        setBusy(true, 'Creating invoice…');
+        let data;
+        try {
+          data = await API.post(`/invoices/from-quotation/${quoteId}`, {});
+        } catch (err) {
+          if (err.status === 409 && err.data?.invoice) {
+            toast(err.message || 'Invoice already exists — use RA bill for next milestone');
+            state.invoices = [err.data.invoice, ...(state.invoices || []).filter((i) => i.id !== err.data.invoice.id)];
+            goView('invoices');
+            return;
+          }
+          throw err;
+        }
         toast(`Invoice ${data.invoice.code} created`);
-        await loadAll();
-        goView('invoices');
+        state.invoices = [data.invoice, ...(state.invoices || []).filter((i) => i.id !== data.invoice.id)];
+        state.receivables = (state.receivables || 0) + (data.invoice.balance || 0);
+        await goView('invoices');
+      } catch (err) {
+        toast(err.message || 'Could not create invoice');
+      } finally {
+        setBusy(false);
+      }
+    });
+    document.getElementById('makeRaInvoice')?.addEventListener('click', () => {
+      this.raInvoiceSheet(state.quoteViewId || state.quoteDetail?.id);
+    });
+    document.getElementById('addAccountNote')?.addEventListener('click', () => this.accountNoteSheet());
+    document.getElementById('addVendorNote')?.addEventListener('click', () =>
+      this.accountNoteSheet({ partyType: 'vendor', noteType: 'debit' })
+    );
+    document.getElementById('refreshAccountNotes')?.addEventListener('click', async () => {
+      try {
+        const d = await API.get('/account-notes');
+        state.accountNotes = d.notes || [];
+        render();
       } catch (err) {
         toast(err.message);
       }
+    });
+    document.getElementById('vendorSearch')?.addEventListener('input', (e) => {
+      state.vendorSearch = e.target.value;
+      render();
+      const input = document.getElementById('vendorSearch');
+      if (input) {
+        input.focus();
+        input.setSelectionRange(input.value.length, input.value.length);
+      }
+    });
+    document.querySelectorAll('[data-po-vendor]').forEach((btn) => {
+      btn.onclick = () => this.poSheet(Number(btn.dataset.poVendor));
     });
     document.getElementById('razorPay')?.addEventListener('click', async () => {
       try {
@@ -359,11 +528,25 @@ window.DKExtras = {
       };
     });
     document.querySelectorAll('[data-inv-cn]').forEach((btn) => {
-      btn.onclick = async () => {
-        await API.post(`/invoices/${btn.dataset.invCn}/credit-note`, {});
-        toast('Credit note created');
-        await loadAll();
-        render();
+      btn.onclick = () => {
+        const inv = (state.invoices || []).find((i) => String(i.id) === btn.dataset.invCn);
+        this.accountNoteSheet({
+          partyType: 'client',
+          noteType: 'credit',
+          invoiceId: Number(btn.dataset.invCn),
+          prefillAmount: inv?.balance || inv?.amount || 0
+        });
+      };
+    });
+    document.querySelectorAll('[data-inv-dn]').forEach((btn) => {
+      btn.onclick = () => {
+        const inv = (state.invoices || []).find((i) => String(i.id) === btn.dataset.invDn);
+        this.accountNoteSheet({
+          partyType: 'client',
+          noteType: 'debit',
+          invoiceId: Number(btn.dataset.invDn),
+          prefillAmount: 0
+        });
       };
     });
     document.getElementById('addVendor')?.addEventListener('click', () => this.vendorSheet());
@@ -482,29 +665,201 @@ window.DKExtras = {
     };
   },
 
-  poSheet() {
+  poSheet(preselectVendorId) {
     const sug = state.reorderSuggestions?.[0];
+    const vendors = state.vendors || [];
     openSheet(`
       <h2>New purchase order</h2>
       <form id="poForm">
-        <label>Vendor<select name="vendorId" required>${(state.vendors || []).map((v) => `<option value="${v.id}">${esc(v.name)}</option>`).join('')}</select></label>
-        <label>Material<select name="materialId">${(state.materials || []).slice(0, 100).map((m) => `<option value="${m.id}" ${sug && sug.materialId === m.id ? 'selected' : ''}>${esc(m.sku)} · ${esc(m.name)}</option>`).join('')}</select></label>
-        <label>Qty<input name="qty" type="number" value="${sug?.suggestQty || 100}" /></label>
+        <label>Search vendor<input type="search" id="poVendorFilter" placeholder="Type to filter vendors…" /></label>
+        <label>Vendor
+          <select name="vendorId" id="poVendorId" required>
+            <option value="">Select vendor</option>
+            ${vendors
+              .map(
+                (v) =>
+                  `<option value="${v.id}" ${String(preselectVendorId) === String(v.id) ? 'selected' : ''}>${esc(v.name)}${v.gstin ? ' · ' + esc(v.gstin) : ''}</option>`
+              )
+              .join('')}
+          </select>
+        </label>
+        <label>Search material<input type="search" id="poMatFilter" placeholder="SKU / name…" /></label>
+        <label>Material
+          <select name="materialId" id="poMaterialId">
+            ${(state.materials || [])
+              .slice(0, 200)
+              .map(
+                (m) =>
+                  `<option value="${m.id}" ${sug && sug.materialId === m.id ? 'selected' : ''}>${esc(m.sku)} · ${esc(m.name)}</option>`
+              )
+              .join('')}
+          </select>
+        </label>
+        <label>Qty<input name="qty" type="number" min="0.01" step="0.01" value="${sug?.suggestQty || 100}" /></label>
+        <label>Rate ₹<input name="rate" type="number" min="0" step="0.01" value="${sug ? '' : ''}" placeholder="Uses catalog rate if blank" /></label>
+        <label>Notes<input name="notes" placeholder="Optional" /></label>
         <button class="btn-primary" type="submit" style="width:100%">Create PO</button>
       </form>`);
+    const filterSelect = (inputId, selectId, getText) => {
+      const input = document.getElementById(inputId);
+      const sel = document.getElementById(selectId);
+      if (!input || !sel) return;
+      const all = [...sel.options].map((o) => ({ value: o.value, text: o.textContent, selected: o.selected }));
+      input.oninput = () => {
+        const q = input.value.trim().toLowerCase();
+        sel.innerHTML = all
+          .filter((o) => !q || o.text.toLowerCase().includes(q) || !o.value)
+          .map((o) => `<option value="${o.value}">${esc(o.text)}</option>`)
+          .join('');
+      };
+    };
+    filterSelect('poVendorFilter', 'poVendorId');
+    filterSelect('poMatFilter', 'poMaterialId');
     document.getElementById('poForm').onsubmit = async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
+      const vendorId = Number(fd.get('vendorId'));
+      if (!vendorId) return toast('Select a vendor');
       const materialId = Number(fd.get('materialId'));
       const mat = state.materials.find((m) => m.id === materialId);
+      const rate = fd.get('rate') !== '' && fd.get('rate') != null ? Number(fd.get('rate')) : mat?.rate || 0;
       const data = await API.post('/vendors/orders', {
-        vendorId: Number(fd.get('vendorId')),
-        items: [{ materialId, qty: Number(fd.get('qty')), rate: mat?.rate || 0, description: mat?.name }]
+        vendorId,
+        notes: fd.get('notes') || undefined,
+        items: [{ materialId, qty: Number(fd.get('qty')), rate, description: mat?.name }]
       });
       closeSheet();
       toast(`PO ${data.code || ''} created`);
       await loadAll();
       render();
+    };
+  },
+
+  accountNoteSheet({ partyType = 'client', invoiceId = null, noteType = 'credit', prefillAmount = 0 } = {}) {
+    const clients = state.clients || [];
+    const vendors = state.vendors || [];
+    const invoices = state.invoices || [];
+    openSheet(`
+      <h2>${noteType === 'debit' ? 'Debit' : 'Credit'} note</h2>
+      <form id="accountNoteForm" class="login-form">
+        <label>Party type
+          <select name="partyType" id="anPartyType">
+            <option value="client" ${partyType === 'client' ? 'selected' : ''}>Client</option>
+            <option value="vendor" ${partyType === 'vendor' ? 'selected' : ''}>Vendor</option>
+          </select>
+        </label>
+        <label>Note type
+          <select name="noteType">
+            <option value="credit" ${noteType === 'credit' ? 'selected' : ''}>Credit note</option>
+            <option value="debit" ${noteType === 'debit' ? 'selected' : ''}>Debit note</option>
+          </select>
+        </label>
+        <label>Party
+          <select name="partyId" id="anPartyId" required>
+            ${
+              partyType === 'vendor'
+                ? vendors.map((v) => `<option value="${v.id}">${esc(v.name)}</option>`).join('')
+                : clients.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')
+            }
+          </select>
+        </label>
+        <label>Linked invoice (optional)
+          <select name="invoiceId">
+            <option value="">None</option>
+            ${invoices
+              .filter((i) => i.status !== 'CreditNote')
+              .map(
+                (i) =>
+                  `<option value="${i.id}" ${String(invoiceId) === String(i.id) ? 'selected' : ''}>${esc(i.code)} · ${esc(i.client)} · ${money(i.amount)}</option>`
+              )
+              .join('')}
+          </select>
+        </label>
+        <label>Amount ₹<input name="amount" type="number" min="0.01" step="0.01" value="${prefillAmount || ''}" required /></label>
+        <label>GST %
+          <select name="gstPct"><option value="0">0%</option><option value="18" selected>18%</option></select>
+        </label>
+        <label>Reason<textarea name="reason" rows="2" placeholder="Rate difference / return / short supply…"></textarea></label>
+        <button class="btn-primary" type="submit" style="width:100%">Save note</button>
+      </form>`);
+    const refreshParties = () => {
+      const type = document.getElementById('anPartyType').value;
+      const sel = document.getElementById('anPartyId');
+      const list = type === 'vendor' ? vendors : clients;
+      sel.innerHTML = list.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+    };
+    document.getElementById('anPartyType').onchange = refreshParties;
+    if (invoiceId) {
+      const inv = invoices.find((i) => String(i.id) === String(invoiceId));
+      if (inv?.clientId) {
+        document.getElementById('anPartyType').value = 'client';
+        refreshParties();
+        document.getElementById('anPartyId').value = String(inv.clientId);
+      }
+    }
+    document.getElementById('accountNoteForm').onsubmit = async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      try {
+        const data = await API.post('/account-notes', {
+          partyType: fd.get('partyType'),
+          noteType: fd.get('noteType'),
+          partyId: Number(fd.get('partyId')),
+          invoiceId: fd.get('invoiceId') ? Number(fd.get('invoiceId')) : null,
+          amount: Number(fd.get('amount')),
+          gstPct: Number(fd.get('gstPct')),
+          reason: fd.get('reason') || undefined
+        });
+        closeSheet();
+        toast(`${data.note.code} saved`);
+        state.accountNotes = [data.note, ...(state.accountNotes || [])];
+        await loadAll();
+        render();
+      } catch (err) {
+        toast(err.message);
+      }
+    };
+  },
+
+  raInvoiceSheet(quoteId) {
+    const q = state.quoteDetail || state.quotations.find((x) => String(x.id) === String(quoteId));
+    if (!q) return toast('Open a quotation first');
+    openSheet(`
+      <h2>Running Account / milestone bill</h2>
+      <p class="meta">${esc(q.code)} · quote total ${money(q.amount)}</p>
+      <form id="raForm" class="login-form">
+        <label>Milestone label<input name="milestoneLabel" placeholder="RA Bill 1 · Slab piping done" value="RA Bill" /></label>
+        <label>Certified % of quote<input name="milestonePct" type="number" min="1" max="100" step="0.01" value="40" /></label>
+        <p class="muted">Or leave % and enter absolute certified amount below</p>
+        <label>Certified amount ₹ (optional)<input name="certifiedAmount" type="number" min="0" step="0.01" placeholder="Overrides % if filled" /></label>
+        <label>GST %
+          <select name="gstPct"><option value="0">0%</option><option value="18" selected>18%</option></select>
+        </label>
+        <button class="btn-primary" type="submit" style="width:100%">Create RA invoice</button>
+      </form>`);
+    document.getElementById('raForm').onsubmit = async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      try {
+        setBusy(true, 'Creating RA bill…');
+        const payload = {
+          ra: true,
+          milestoneLabel: fd.get('milestoneLabel') || undefined,
+          gstPct: Number(fd.get('gstPct'))
+        };
+        const cert = fd.get('certifiedAmount');
+        if (cert !== '' && cert != null) payload.certifiedAmount = Number(cert);
+        else payload.milestonePct = Number(fd.get('milestonePct')) || 40;
+        const data = await API.post(`/invoices/from-quotation/${q.id}`, payload);
+        closeSheet();
+        toast(`RA invoice ${data.invoice.code} · ${money(data.invoice.amount)}`);
+        state.invoices = [data.invoice, ...(state.invoices || []).filter((i) => i.id !== data.invoice.id)];
+        goView('invoices');
+      } catch (err) {
+        toast(err.message || 'RA bill failed');
+      } finally {
+        setBusy(false);
+      }
     };
   },
 
@@ -549,6 +904,87 @@ window.DKExtras = {
       toast(mode === 'receive' ? 'Stock received' : 'Stock issued');
       await loadAll();
       render();
+    };
+  },
+
+  galleryHtml(photos) {
+    if (!photos.length) {
+      return `<div class="empty"><h3>No photos yet</h3><p>Upload from office, or photos partners send when completing a job will show here.</p></div>`;
+    }
+    return `<div class="work-gallery">${photos
+      .map((p) => {
+        const src = p.photoData || p.photoPath || '';
+        return `<figure class="work-gallery-item">
+          ${src ? `<img src="${esc(src)}" alt="" data-gallery-src="${esc(src)}" />` : '<div class="work-gallery-ph">No preview</div>'}
+          <figcaption><strong>${esc(p.userName || 'Team')}</strong> ${esc(p.capturedAt ? String(p.capturedAt).slice(0, 16).replace('T', ' ') : '')}
+            <small>${esc([p.notes, p.ticketCode, p.workTitle].filter(Boolean).join(' · '))}</small></figcaption>
+        </figure>`;
+      })
+      .join('')}</div>`;
+  },
+
+  async openWorkGallery({ workId, clientId, title }) {
+    setBusy(true, 'Loading photos…');
+    let photos = [];
+    try {
+      const data = workId
+        ? await API.get(`/works/${workId}/photos`)
+        : await API.get(`/clients/${clientId}/gallery`);
+      photos = data.photos || [];
+    } catch (err) {
+      toast(err.message);
+      setBusy(false);
+      return;
+    }
+    setBusy(false);
+    const canUpload = API.user?.role === 'admin' || API.user?.role === 'manager' || API.user?.role === 'resource';
+    openSheet(`
+      <h2>${esc(title || 'Work gallery')}</h2>
+      <p class="meta">Office uploads and partner job photos for this site.</p>
+      ${
+        canUpload
+          ? `<form id="workPhotoForm">
+              <label>Add photo<input name="photo" type="file" accept="image/*" capture="environment" required /></label>
+              <label>Note<input name="notes" placeholder="What is in this photo" /></label>
+              <button class="btn-primary" type="submit" style="width:100%">Upload photo</button>
+            </form>`
+          : ''
+      }
+      <div id="workGalleryBody">${this.galleryHtml(photos)}</div>`);
+    document.querySelectorAll('#workGalleryBody img[data-gallery-src]').forEach((img) => {
+      img.onclick = () =>
+        openFileViewer({
+          title: title || 'Site photo',
+          data: img.dataset.gallerySrc,
+          mime: 'image/jpeg',
+          fileName: 'site-photo.jpg'
+        });
+    });
+    const form = document.getElementById('workPhotoForm');
+    if (!form) return;
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const file = fd.get('photo');
+      if (!file || !file.size) return toast('Choose a photo');
+      try {
+        setBusy(true, 'Uploading photo…');
+        const photoData = await compressImageFile(file, 1400, 0.72);
+        const body = { photoData, notes: fd.get('notes') || 'Site photo' };
+        const data = workId
+          ? await API.post(`/works/${workId}/photos`, body)
+          : await API.post(`/clients/${clientId}/gallery`, body);
+        toast('Photo added');
+        const bodyEl = document.getElementById('workGalleryBody');
+        if (bodyEl) bodyEl.innerHTML = this.galleryHtml(data.photos || []);
+        form.reset();
+        const list = await API.get('/works').catch(() => null);
+        if (list) state.works = list.works || state.works;
+      } catch (err) {
+        toast(err.message);
+      } finally {
+        setBusy(false);
+      }
     };
   },
 

@@ -80,44 +80,39 @@ async function ensurePartnerPins() {
 }
 
 async function seedLogins() {
-  // Real workspace logins only — no @deepkamal.demo aliases
-  const accounts = [
-    ['owner@deepkamal.in', 'DeepKamal Owner', 'admin', 'DK', 'gold', 'Owner', 'Leadership', 0, 'Verified'],
-    ['manager@deepkamal.in', 'Operations Manager', 'manager', 'OM', 'blue', 'Operations Manager', 'Operations', 0, 'Verified'],
-    ['partner@deepkamal.in', 'Field Partner', 'resource', 'FP', 'green', 'Lead Technician', 'Field', 1200, 'Verified'],
-    ['customer@deepkamal.in', 'Customer', 'customer', 'CU', 'purple', 'Customer', null, 0, 'Verified']
-  ];
-  for (const [email, name, role, initials, color, title, team, wage, kyc] of accounts) {
-    await upsertUser({ email, password: PASSWORD, name, role, initials, color, title, team, wage, kyc });
-  }
-  // Demo phones so OTP login / work OTPs can deliver (WhatsApp / SMS links)
-  const phones = [
-    ['owner@deepkamal.in', '9820000001'],
-    ['manager@deepkamal.in', '9820000002'],
-    ['partner@deepkamal.in', '9820000003'],
-    ['customer@deepkamal.in', '9820000004']
-  ];
-  for (const [email, phone] of phones) {
-    await db.prepare(`UPDATE users SET phone = ? WHERE email = ? COLLATE NOCASE`).run(phone, email);
-  }
+  // Owner only by default — no demo manager/partner/customer sample accounts.
+  await upsertUser({
+    email: 'owner@deepkamal.in',
+    password: PASSWORD,
+    name: 'DeepKamal Owner',
+    role: 'admin',
+    initials: 'DK',
+    color: 'gold',
+    title: 'Owner',
+    team: 'Leadership',
+    wage: 0,
+    kyc: 'Verified'
+  });
   await db
-    .prepare(
-      `UPDATE clients SET phone = '9820000004'
-       WHERE id IN (SELECT client_id FROM users WHERE email = 'customer@deepkamal.in' COLLATE NOCASE AND client_id IS NOT NULL)`
-    )
+    .prepare(`UPDATE users SET phone = '9320581271' WHERE email = 'owner@deepkamal.in' COLLATE NOCASE`)
     .run();
   // Drop legacy demo accounts if still present
-  await db.prepare(`DELETE FROM users WHERE email LIKE '%@deepkamal.demo'`).run();
+  await db
+    .prepare(
+      `DELETE FROM users WHERE email LIKE '%@deepkamal.demo'
+         OR email IN ('manager@deepkamal.in','partner@deepkamal.in','customer@deepkamal.in')`
+    )
+    .run();
 }
 
 async function seedStaff() {
   const managers = [
-    ['Pankaj Kapre', 'pankaj.kapre@deepkamal.in'],
-    ['Jiten Jadav', 'jiten.jadav@deepkamal.in']
+    ['Pankaj Kapre', 'pankaj.kapre@deepkamal.in', '9320581276'],
+    ['Jiten Jadav', 'jiten.jadav@deepkamal.in', '9769581276']
   ];
-  for (const [name, email] of managers) {
+  for (const [name, email, phone] of managers) {
     const initials = name.split(' ').map((p) => p[0]).join('').slice(0, 2).toUpperCase();
-    await upsertUser({
+    const id = await upsertUser({
       email,
       password: PASSWORD,
       name,
@@ -128,6 +123,9 @@ async function seedStaff() {
       team: 'Operations',
       kyc: 'Verified'
     });
+    if (phone) {
+      await db.prepare(`UPDATE users SET phone = ? WHERE id = ?`).run(phone, id);
+    }
   }
 
   const resources = [
@@ -197,14 +195,19 @@ async function seedCatalog() {
 }
 
 async function seedMaterials() {
-  const existing = Number((await db.prepare('SELECT COUNT(*) AS c FROM materials').get()).c);
-  if (existing > 50) {
+  const catalog = require('./materials-catalog');
+  const force = process.env.REPLACE_MATERIALS === '1' || process.env.REPLACE_MATERIALS === 'true';
+  const printedActive = Number(
+    (await db.prepare(`SELECT COUNT(*) AS c FROM materials WHERE active = 1 AND sku LIKE 'DK-%'`).get()).c
+  );
+  if (!force && printedActive >= catalog.length) {
     const missing = await db.prepare(`SELECT id, sku FROM materials WHERE barcode IS NULL OR barcode = ''`).all();
     const fix = db.prepare('UPDATE materials SET barcode = ? WHERE id = ?');
     for (const m of missing) await fix.run(toBarcode(m.sku), m.id);
     return;
   }
-  const catalog = require('./materials-catalog');
+
+  await db.prepare(`UPDATE materials SET active = 0`).run();
   const upsert = db.prepare(`
     INSERT INTO materials (sku, category, name, unit, rate, gst_pct, description, color_name, color_hex, barcode, active, sort_order)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
@@ -241,16 +244,9 @@ async function seedMaterials() {
     }
   });
 
-  // Ensure every active material has a barcode
   const missing = await db.prepare(`SELECT id, sku FROM materials WHERE barcode IS NULL OR barcode = ''`).all();
   const fix = db.prepare('UPDATE materials SET barcode = ? WHERE id = ?');
   for (const m of missing) await fix.run(toBarcode(m.sku), m.id);
-
-  // Hide legacy uncoloured wire SKUs
-  await db.prepare(
-    `UPDATE materials SET active = 0
-     WHERE sku IN ('EL-WR-15','EL-WR-25','EL-WR-40','EL-WR-60','EL-WR-10','EL-WR-16','EL-WR-25C','EL-WR-35','EL-WR-50')`
-  ).run();
 }
 
 async function seedInventory() {
@@ -400,26 +396,24 @@ async function seedSampleTickets() {
 }
 
 async function seed() {
-  // Vercel: skip heavy bootstrap — but still add sample tickets if table empty
+  // Never auto-create sample tickets/clients/demo ops data in production.
   if (process.env.VERCEL || process.env.SKIP_SEED === '1') {
-    try {
-      await seedSampleTickets();
-    } catch (e) {
-      console.warn('Sample ticket seed skipped:', e.message || e);
-    }
-    console.log('Vercel/skip-seed: heavy bootstrap skipped');
+    console.log('Vercel/skip-seed: bootstrap skipped (no sample data)');
     return;
   }
 
+  // Local bootstrap: catalog + staff only. Set SEED_SAMPLE_DATA=1 to also load demo tickets/clients.
   await seedLogins();
   await seedStaff();
   await seedCatalog();
   await seedMaterials();
   await seedInventory();
   await seedBanks();
-  await seedCustomerClient();
-  await seedVendorsAndAssets();
-  await seedSampleTickets();
+  if (process.env.SEED_SAMPLE_DATA === '1') {
+    await seedCustomerClient();
+    await seedVendorsAndAssets();
+    await seedSampleTickets();
+  }
   const newPins = await ensurePartnerPins();
   const materials = (await db.prepare('SELECT COUNT(*) AS c FROM materials WHERE active = 1').get()).c;
   const coloured = (await db.prepare(`SELECT COUNT(*) AS c FROM materials WHERE active = 1 AND color_name IS NOT NULL`).get()).c;
@@ -427,8 +421,7 @@ async function seed() {
   const stockRows = (await db.prepare('SELECT COUNT(*) AS c FROM inventory_stock').get()).c;
   console.log(`Database ready (${db.driver || 'sqlite'})`, db.dbPath || '');
   console.log(`Materials: ${materials} active · ${coloured} colour-coded · ${barcodes} with barcodes · stock rows ${stockRows}`);
-  console.log('Owner/manager/customer password: DeepKamal@1');
-  console.log('  owner@deepkamal.in · manager@deepkamal.in · customer@deepkamal.in');
+  console.log('Owner login: owner@deepkamal.in');
   console.log('Partners: use email + personal PIN (Team → Reset PIN), or temporary password after reset.');
   if (newPins.length) {
     console.log(`Assigned starter PINs to ${newPins.length} partner(s). Use Team → Reset PIN to reveal.`);

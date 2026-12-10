@@ -9,14 +9,20 @@ const fs = require('fs');
 const path = require('path');
 
 function loadEnvFile() {
-  const envPath = path.join(__dirname, '..', '.env');
-  if (!fs.existsSync(envPath)) return;
-  for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
-    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
-    if (!m) continue;
-    if (process.env[m[1]] != null && process.env[m[1]] !== '') continue;
-    process.env[m[1]] = m[2].replace(/^["']|["']$/g, '');
-  }
+  const root = path.join(__dirname, '..');
+  const preexisting = new Set(Object.keys(process.env));
+  const apply = (envPath, { overrideFile = false } = {}) => {
+    if (!fs.existsSync(envPath)) return;
+    for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
+      const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
+      if (!m) continue;
+      if (preexisting.has(m[1])) continue; // real process env always wins
+      if (!overrideFile && process.env[m[1]] != null && process.env[m[1]] !== '') continue;
+      process.env[m[1]] = m[2].replace(/^["']|["']$/g, '');
+    }
+  };
+  apply(path.join(root, '.env'));
+  apply(path.join(root, '.env.local'), { overrideFile: true });
 }
 
 loadEnvFile();

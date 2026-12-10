@@ -60,7 +60,8 @@ window.DKField = {
 
   async sharePrint(entityType, entityId, phone) {
     const data = await API.post('/print/token', { entityType, entityId });
-    const text = data.whatsappText;
+    if (!data?.url) throw new Error('Could not create PDF link');
+    const text = data.whatsappText || data.url;
     if (phone) {
       const wa = `https://wa.me/${String(phone).replace(/\D/g, '')}?text=${encodeURIComponent(text)}`;
       window.open(wa, '_blank');
@@ -69,7 +70,11 @@ window.DKField = {
     }
     try {
       await navigator.clipboard.writeText(data.url);
-      toast('Print/PDF link copied');
+      toast(
+        entityType === 'invoice'
+          ? 'Invoice PDF link copied (valid ~2 years)'
+          : 'Print/PDF link copied'
+      );
     } catch {
       toast('Print/PDF link ready');
     }

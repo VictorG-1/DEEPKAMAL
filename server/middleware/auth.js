@@ -1,6 +1,16 @@
 const jwt = require('jsonwebtoken');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'deepkamal-dev-secret-change-in-production';
+const DEV_FALLBACK = 'deepkamal-dev-secret-change-in-production';
+const rawSecret = String(process.env.JWT_SECRET || '').trim();
+const onVercel = Boolean(process.env.VERCEL) || process.env.NODE_ENV === 'production';
+
+if (onVercel && (!rawSecret || rawSecret === DEV_FALLBACK)) {
+  throw new Error(
+    'JWT_SECRET must be set to a strong unique value in production (Vercel → Environment Variables).'
+  );
+}
+
+const JWT_SECRET = rawSecret || DEV_FALLBACK;
 
 function signToken(user) {
   return jwt.sign(

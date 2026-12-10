@@ -21,6 +21,7 @@ const materialRoutes = require('./routes/materials');
 const bankRoutes = require('./routes/banks');
 const dashboardRoutes = require('./routes/dashboard');
 const feedbackRoutes = require('./routes/feedback');
+const complaintRoutes = require('./routes/complaints');
 const workRoutes = require('./routes/works');
 const approvalRoutes = require('./routes/approvals');
 const dbStatusRoutes = require('./routes/dbstatus');
@@ -30,6 +31,7 @@ const uploadRoutes = require('./routes/uploads');
 const assetRoutes = require('./routes/assets');
 const amcRoutes = require('./routes/amc');
 const invoiceRoutes = require('./routes/invoices');
+const accountNoteRoutes = require('./routes/account-notes');
 const vendorRoutes = require('./routes/vendors');
 const razorpayRoutes = require('./routes/razorpay');
 const notificationRoutes = require('./routes/notifications');
@@ -52,7 +54,27 @@ Layer.prototype.handle_request = function handleRequestPatched(req, res, next) {
 const uploadsDir = resolveUploadsDir();
 const publicDir = resolvePublicDir();
 
-app.use(cors());
+const corsOrigins = [
+  'https://deep-kamal.vercel.app',
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+  'http://localhost:4173',
+  'http://127.0.0.1:4173'
+];
+if (process.env.APP_ORIGIN) corsOrigins.push(String(process.env.APP_ORIGIN).trim());
+
+app.use(
+  cors({
+    origin(origin, cb) {
+      if (!origin) return cb(null, true);
+      if (corsOrigins.includes(origin)) return cb(null, true);
+      if (/^https:\/\/deep-kamal[\w-]*\.vercel\.app$/.test(origin)) return cb(null, true);
+      if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return cb(null, true);
+      return cb(null, false);
+    },
+    credentials: true
+  })
+);
 app.use(async (req, res, next) => {
   // Skip seed gate on Vercel / health — seed is a local bootstrap only
   if (isServerless) return next();
@@ -66,7 +88,7 @@ app.use(async (req, res, next) => {
   }
 });
 
-app.use(express.json({ limit: '2mb' }));
+app.use(express.json({ limit: '8mb' }));
 app.use(express.urlencoded({ extended: true }));
 app.use('/uploads', express.static(uploadsDir));
 app.get('/favicon.ico', (_req, res) => {
@@ -94,15 +116,19 @@ app.get('/api/health', async (_req, res) => {
     }
     const users = Number((await db.prepare('SELECT COUNT(*) AS c FROM users').get()).c);
     const services = Number((await db.prepare('SELECT COUNT(*) AS c FROM services').get()).c);
+    const sb = supabaseStatus();
     res.json({
       ok: true,
       service: 'DeepKamal API',
       time: new Date().toISOString(),
-      database: db.dbPath,
       driver: db.driver || 'unknown',
       users,
       services,
-      supabase: supabaseStatus(),
+      supabase: {
+        enabled: Boolean(sb?.enabled),
+        mode: sb?.mode || null,
+        databaseUrlConfigured: Boolean(sb?.databaseUrlConfigured)
+      },
       host
     });
   } catch (err) {
@@ -110,8 +136,7 @@ app.get('/api/health', async (_req, res) => {
       ok: false,
       service: 'DeepKamal API',
       host,
-      error: err.message || String(err),
-      supabase: supabaseStatus()
+      error: err.message || String(err)
     });
   }
 });
@@ -130,6 +155,7 @@ app.use('/api/uploads', uploadRoutes);
 app.use('/api/assets', assetRoutes);
 app.use('/api/amc', amcRoutes);
 app.use('/api/invoices', invoiceRoutes);
+app.use('/api/account-notes', accountNoteRoutes);
 app.use('/api/vendors', vendorRoutes);
 app.use('/api/razorpay', razorpayRoutes);
 app.use('/api/notifications', notificationRoutes);
@@ -140,6 +166,7 @@ app.use('/print', printRoutes);
 app.use('/api/banks', bankRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/feedback', feedbackRoutes);
+app.use('/api/complaints', complaintRoutes);
 app.use('/api/works', workRoutes);
 app.use('/api/approvals', approvalRoutes);
 app.use('/api/analytics', require('./routes/analytics'));
@@ -147,6 +174,13 @@ app.use('/api/db', dbStatusRoutes);
 
 app.get('/a/:token', (_req, res) => {
   res.sendFile(path.join(publicDir, 'asset-scan.html'));
+});
+
+// Dedicated role login portals (same SPA, path selects the portal)
+['/owner', '/admin', '/manager', '/partner', '/labour', '/customer'].forEach((p) => {
+  app.get(p, (_req, res) => {
+    res.sendFile(path.join(publicDir, 'index.html'));
+  });
 });
 
 app.get('*', (req, res, next) => {

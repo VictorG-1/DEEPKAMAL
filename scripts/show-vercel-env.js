@@ -11,7 +11,22 @@ if (!fs.existsSync(envPath)) {
   process.exit(1);
 }
 
-const wanted = ['DATABASE_URL', 'JWT_SECRET', 'SUPABASE_URL', 'SUPABASE_ANON_KEY'];
+const wanted = [
+  'DATABASE_URL',
+  'JWT_SECRET',
+  'SUPABASE_URL',
+  'SUPABASE_ANON_KEY',
+  'COMBIRDS_API_KEY',
+  'COMBIRDS_SENDER_ID',
+  'COMBIRDS_TEMPLATE_ID',
+  'COMBIRDS_TEMPLATE_FIRST_VAR',
+  'COMBIRDS_SMS_BASE_URL',
+  'COMBIRDS_SMS_PATH',
+  'APP_ORIGIN'
+];
+
+const mustBeAbsentOnProd = ['OTP_REVEAL', 'ALLOW_SKIP_LOGIN_OTP'];
+
 const map = {};
 for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
   const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
@@ -30,5 +45,10 @@ for (const key of wanted) {
   console.log(val);
   console.log('');
 }
-console.log('Then: Vercel → Deployments → Redeploy (or push a commit).\n');
-console.log('Check: https://YOUR-APP.vercel.app/api/health\n');
+
+console.log('=== Must be ABSENT on Production ===\n');
+for (const key of mustBeAbsentOnProd) {
+  console.log(`${key}  (local=${map[key] ? 'set' : 'unset'})`);
+}
+console.log('\nThen: Vercel → Deployments → Redeploy (or push a commit).\n');
+console.log('Check: https://deep-kamal.vercel.app/api/health\n');

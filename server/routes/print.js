@@ -8,44 +8,84 @@ const router = express.Router();
 const COMPANY = {
   name: 'DeepKamal Electrical & Fire Safety',
   gstin: process.env.COMPANY_GSTIN || '27AAAAA0000A1Z5',
-  address: process.env.COMPANY_ADDRESS || 'Mumbai / NCR operations',
-  phone: process.env.COMPANY_PHONE || '',
-  email: process.env.COMPANY_EMAIL || 'ops@deepkamal.in'
+  address:
+    process.env.COMPANY_ADDRESS ||
+    'Shop-5, Satyadeep Co.Op.Hsg.Soc., Padma Nagar, Chikuwadi, Borivali (W), Mumbai-400092',
+  phone: process.env.COMPANY_PHONE || '9320581271 / 9320581276',
+  email: process.env.COMPANY_EMAIL || 'deepkamal96@yahoo.in',
+  website: process.env.COMPANY_WEBSITE || 'deepkamal.co',
+  bankName: process.env.COMPANY_BANK_NAME || 'HDFC / SBI · Borivali',
+  bankAccount: process.env.COMPANY_BANK_ACCOUNT || '',
+  bankIfsc: process.env.COMPANY_BANK_IFSC || '',
+  upi: process.env.COMPANY_UPI || ''
 };
 
 function money(n) {
   return '₹' + Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-async function issueToken(entityType, entityId, hours = 72) {
+/** Invoice links stay valid ~2 years; quotations 30 days. */
+function defaultHours(entityType) {
+  return entityType === 'invoice' ? 24 * 365 * 2 : 24 * 30;
+}
+
+async function issueToken(entityType, entityId, hours = null) {
+  const ttlHours = hours != null ? hours : defaultHours(entityType);
+  const expires = new Date(Date.now() + ttlHours * 3600 * 1000).toISOString();
+
+  // Reuse a still-valid token for the same document so shared links don't keep dying
+  const existing = await db
+    .prepare(
+      `SELECT * FROM print_tokens
+       WHERE entity_type = ? AND entity_id = ? AND expires_at > ?
+       ORDER BY created_at DESC LIMIT 1`
+    )
+    .get(entityType, entityId, new Date().toISOString());
+  if (existing?.token) {
+    // Extend expiry on reuse so active shares stay alive
+    await db
+      .prepare(`UPDATE print_tokens SET expires_at = ? WHERE token = ?`)
+      .run(expires, existing.token);
+    return existing.token;
+  }
+
   const token = crypto.randomBytes(16).toString('hex');
-  const expires = new Date(Date.now() + hours * 3600 * 1000).toISOString();
-  await db.prepare(`INSERT INTO print_tokens (token, entity_type, entity_id, expires_at) VALUES (?, ?, ?, ?)`).run(
-    token,
-    entityType,
-    entityId,
-    expires
-  );
+  await db
+    .prepare(`INSERT INTO print_tokens (token, entity_type, entity_id, expires_at) VALUES (?, ?, ?, ?)`)
+    .run(token, entityType, entityId, expires);
   return token;
 }
 
 async function resolveToken(token) {
-  const row = await db.prepare(`SELECT * FROM print_tokens WHERE token = ?`).get(token);
+  const row = await db.prepare(`SELECT * FROM print_tokens WHERE token = ?`).get(String(token || '').trim());
   if (!row) return null;
-  if (row.expires_at < new Date().toISOString()) return null;
+  const exp = new Date(row.expires_at).getTime();
+  if (!Number.isFinite(exp) || exp < Date.now()) return null;
   return row;
+}
+
+function publicOrigin(req) {
+  const proto = (req.get('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim();
+  const host = (req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim();
+  if (host) return `${proto}://${host}`;
+  return process.env.APP_URL || 'https://deep-kamal.vercel.app';
 }
 
 function docShell(title, bodyHtml) {
   return `<!doctype html><html><head><meta charset="utf-8"/><title>${title}</title>
   <style>
     body{font-family:Georgia,'Times New Roman',serif;color:#111;margin:24px;font-size:13px}
-    h1{font-size:20px;margin:0} h2{font-size:15px;margin:18px 0 8px}
-    .muted{color:#555} .row{display:flex;justify-content:space-between;gap:24px;margin-bottom:16px}
+    h1{font-size:20px;margin:0 0 4px} h2{font-size:15px;margin:18px 0 8px}
+    .muted{color:#555;line-height:1.45} .row{display:flex;justify-content:space-between;gap:24px;margin-bottom:16px}
+    .bill-to{min-width:55%;flex:1.4;border:1px solid #ccc;padding:12px 14px;min-height:110px;background:#fafafa}
+    .site-box{flex:1;border:1px solid #ccc;padding:12px 14px;min-height:110px;background:#fff}
     table{width:100%;border-collapse:collapse;margin-top:8px}
     th,td{border:1px solid #ccc;padding:6px 8px;text-align:left} th{background:#f3f4f6}
-    .right{text-align:right} .totals{margin-left:auto;width:280px}
-    .stamp{margin-top:28px;font-size:12px;color:#444}
+    .right{text-align:right} .totals{margin-left:auto;width:300px}
+    .footer-grid{display:flex;gap:16px;margin-top:28px;align-items:stretch}
+    .footer-box{flex:1;border:1px solid #333;padding:12px;min-height:120px}
+    .sign-box{width:180px;border:1px solid #333;padding:12px;min-height:120px;text-align:center}
+    .stamp{margin-top:16px;font-size:11px;color:#666}
     @media print{button{display:none!important} body{margin:12px}}
     button{margin:0 8px 16px 0;padding:8px 14px;font-weight:700;cursor:pointer}
   </style></head><body>
@@ -68,12 +108,19 @@ function quoteHtml(q, items) {
   return docShell(
     q.code,
     `<div class="row"><div><h1>${esc(COMPANY.name)}</h1>
-      <div class="muted">GSTIN ${esc(COMPANY.gstin)}<br/>${esc(COMPANY.address)}<br/>${esc(COMPANY.email)}</div></div>
+      <div class="muted">GSTIN ${esc(COMPANY.gstin)}<br/>
+      Website / Contact: ${esc(COMPANY.website)} · ${esc(COMPANY.phone)} · ${esc(COMPANY.email)}<br/>
+      Address: ${esc(COMPANY.address)}</div></div>
       <div><strong>TAX QUOTATION</strong><br/>${esc(q.code)} · Rev ${q.revision || 1}<br/>
       Date ${esc(q.quote_date || '')}<br/>Valid till ${esc(q.valid_until || '—')}</div></div>
-    <div class="row"><div><strong>Bill To</strong><br/>${esc(q.client_name || '')}<br/>${esc(q.site_address || q.client_location || '')}<br/>
-      GSTIN ${esc(q.client_gstin || '—')}<br/>${esc(q.contact_name || '')} ${esc(q.contact_phone || '')}</div>
-      <div><strong>Scope</strong><br/>${esc(q.title || q.scope || '')}</div></div>
+    <div class="row">
+      <div class="bill-to"><strong>Bill To</strong><br/>
+        <span style="font-size:1.15em;font-weight:700">${esc(q.client_name || '')}</span><br/>
+        ${esc(q.site_address || q.client_location || '')}<br/>
+        GSTIN ${esc(q.client_gstin || '—')}<br/>${esc(q.contact_name || '')} ${esc(q.contact_phone || '')}
+      </div>
+      <div class="site-box"><strong>Site / area / floor</strong><br/>${esc(q.site_address || q.title || q.scope || '—')}</div>
+    </div>
     <table><thead><tr><th>#</th><th>Description</th><th>HSN</th><th>Qty</th><th>Unit</th><th>Rate</th><th>GST%</th><th>Tax</th><th>Amount</th></tr></thead>
     <tbody>${rows}</tbody></table>
     <table class="totals"><tr><td>Subtotal</td><td class="right">${money(q.subtotal || q.amount)}</td></tr>
@@ -90,24 +137,78 @@ function invoiceHtml(inv, items, client) {
       (it, i) =>
         `<tr><td>${i + 1}</td><td>${esc(it.description)}</td><td>${esc(it.hsn || '')}</td>
         <td class="right">${it.qty}</td><td>${esc(it.unit || '')}</td><td class="right">${money(it.rate)}</td>
-        <td class="right">${it.gst_pct || 18}%</td><td class="right">${money(it.tax_amount)}</td>
+        <td class="right">${Number(it.gst_pct) === 0 ? 0 : it.gst_pct || 18}%</td><td class="right">${money(it.tax_amount)}</td>
         <td class="right">${money(it.amount)}</td></tr>`
     )
     .join('');
   const bal = Math.max(0, Number(inv.amount) - Number(inv.amount_paid || 0));
+  const discountPct = Number(inv.discount_pct || 0);
+  const discountAmount = Number(inv.discount_amount || 0);
+  const siteDetails =
+    inv.site_details ||
+    client?.address ||
+    client?.location ||
+    '';
+  const payLines = [
+    COMPANY.bankName ? `Bank: ${COMPANY.bankName}` : null,
+    COMPANY.bankAccount ? `A/c: ${COMPANY.bankAccount}` : null,
+    COMPANY.bankIfsc ? `IFSC: ${COMPANY.bankIfsc}` : null,
+    COMPANY.upi ? `UPI: ${COMPANY.upi}` : null,
+    COMPANY.phone ? `Pay / contact: ${COMPANY.phone}` : null
+  ]
+    .filter(Boolean)
+    .join('<br/>');
+  const upiQr =
+    COMPANY.upi
+      ? `<img alt="UPI QR" width="88" height="88" style="margin-top:8px" src="https://api.qrserver.com/v1/create-qr-code/?size=120x120&data=${encodeURIComponent(
+          `upi://pay?pa=${COMPANY.upi}&pn=${encodeURIComponent(COMPANY.name)}&cu=INR`
+        )}" />`
+      : '';
+
   return docShell(
     inv.code,
     `<div class="row"><div><h1>${esc(COMPANY.name)}</h1>
-      <div class="muted">GSTIN ${esc(COMPANY.gstin)}<br/>${esc(COMPANY.address)}</div></div>
+      <div class="muted">GSTIN ${esc(COMPANY.gstin)}<br/>
+      Website / Contact: ${esc(COMPANY.website)} · ${esc(COMPANY.phone)} · ${esc(COMPANY.email)}<br/>
+      Address: ${esc(COMPANY.address)}</div></div>
       <div><strong>TAX INVOICE</strong><br/>${esc(inv.code)}<br/>Date ${esc(inv.invoice_date || '')}<br/>Due ${esc(inv.due_date || '—')}<br/>Status ${esc(inv.status)}</div></div>
-    <div><strong>Bill To</strong><br/>${esc(client?.name || '')}<br/>${esc(client?.address || client?.location || '')}<br/>GSTIN ${esc(client?.gstin || '—')}</div>
+    <div class="row">
+      <div class="bill-to"><strong>Bill To</strong><br/>
+        <span style="font-size:1.15em;font-weight:700">${esc(client?.name || '')}</span><br/>
+        ${esc(client?.address || client?.location || '')}<br/>
+        ${client?.contact_person ? `Contact: ${esc(client.contact_person)}<br/>` : ''}
+        ${client?.phone ? `Phone: ${esc(client.phone)}<br/>` : ''}
+        GSTIN ${esc(client?.gstin || '—')}
+      </div>
+      <div class="site-box"><strong>Site / area / floor</strong><br/>
+        ${esc(siteDetails || '—')}<br/>
+        ${inv.notes ? `<div class="muted" style="margin-top:8px">${esc(inv.notes)}</div>` : ''}
+      </div>
+    </div>
     <table><thead><tr><th>#</th><th>Description</th><th>HSN</th><th>Qty</th><th>Unit</th><th>Rate</th><th>GST%</th><th>Tax</th><th>Amount</th></tr></thead>
     <tbody>${rows || `<tr><td colspan="9">Services / materials as per quotation</td></tr>`}</tbody></table>
-    <table class="totals"><tr><td>Subtotal</td><td class="right">${money(inv.subtotal)}</td></tr>
+    <table class="totals">
+      <tr><td>Subtotal</td><td class="right">${money(inv.subtotal)}</td></tr>
+      <tr><td>Discount (${discountPct || 0}% )</td><td class="right">− ${money(discountAmount)}</td></tr>
+      <tr><td>Discount value</td><td class="right">${money(discountAmount)}</td></tr>
       <tr><td>Tax</td><td class="right">${money(inv.tax_amount)}</td></tr>
       <tr><td>Total</td><td class="right">${money(inv.amount)}</td></tr>
       <tr><td>Paid</td><td class="right">${money(inv.amount_paid)}</td></tr>
-      <tr><td><strong>Balance</strong></td><td class="right"><strong>${money(bal)}</strong></td></tr></table>`
+      <tr><td><strong>Balance</strong></td><td class="right"><strong>${money(bal)}</strong></td></tr>
+    </table>
+    <div class="footer-grid">
+      <div class="footer-box">
+        <strong>E &amp; O.E</strong><br/>
+        For M/s ${esc(COMPANY.name)}<br/><br/>
+        <strong>Payment details</strong><br/>
+        ${payLines || 'Bank / UPI details on request'}
+        ${upiQr}
+      </div>
+      <div class="sign-box">
+        <strong>Authorised signatory</strong>
+        <div style="margin-top:70px;border-top:1px solid #999;padding-top:6px">Sign</div>
+      </div>
+    </div>`
   );
 }
 
@@ -119,40 +220,95 @@ function esc(v) {
     .replace(/"/g, '&quot;');
 }
 
-router.post('/token', requireAuth, requireRole('admin', 'manager'), async (req, res) => {
-  const { entityType, entityId } = req.body || {};
-  if (!['quotation', 'invoice'].includes(entityType) || !entityId) {
-    return res.status(400).json({ error: 'entityType and entityId required' });
+router.post('/token', requireAuth, requireRole('admin', 'manager', 'customer'), async (req, res) => {
+  try {
+    const { entityType, entityId } = req.body || {};
+    if (!['quotation', 'invoice'].includes(entityType) || !entityId) {
+      return res.status(400).json({ error: 'entityType and entityId required' });
+    }
+    const id = Number(entityId);
+    if (!Number.isFinite(id)) return res.status(400).json({ error: 'Invalid entityId' });
+
+    if (entityType === 'invoice') {
+      const inv = await db.prepare(`SELECT id FROM invoices WHERE id = ?`).get(id);
+      if (!inv) return res.status(404).json({ error: 'Invoice not found' });
+    } else {
+      const q = await db.prepare(`SELECT id, client_id FROM quotations WHERE id = ?`).get(id);
+      if (!q) return res.status(404).json({ error: 'Quotation not found' });
+      if (req.user.role === 'customer') {
+        const user = await db.prepare('SELECT client_id FROM users WHERE id = ?').get(req.user.id);
+        if (q.client_id !== user?.client_id) return res.status(403).json({ error: 'Not allowed' });
+      }
+    }
+
+    const token = await issueToken(entityType, id);
+    const path = entityType === 'quotation' ? `/print/quote/${token}` : `/print/invoice/${token}`;
+    const origin = publicOrigin(req);
+    const url = `${origin}${path}`;
+    const days = entityType === 'invoice' ? 730 : 30;
+    res.json({
+      token,
+      url,
+      path,
+      expiresInDays: days,
+      whatsappText: `DeepKamal ${entityType} — open & print/PDF: ${url}`
+    });
+  } catch (err) {
+    console.error('print token', err);
+    res.status(500).json({ error: err.message || 'Could not create print link' });
   }
-  const token = issueToken(entityType, entityId);
-  const path = entityType === 'quotation' ? `/print/quote/${token}` : `/print/invoice/${token}`;
-  const origin = `${req.protocol}://${req.get('host')}`;
-  const url = `${origin}${path}`;
-  res.json({ token, url, path, whatsappText: `DeepKamal ${entityType} — open & print/PDF: ${url}` });
 });
 
 router.get('/quote/:token', async (req, res) => {
-  const tok = resolveToken(req.params.token);
-  if (!tok || tok.entity_type !== 'quotation') return res.status(404).send('Link expired or invalid');
-  const q = await db
-    .prepare(
-      `SELECT q.*, c.name AS client_name, c.location AS client_location FROM quotations q
-       LEFT JOIN clients c ON c.id = q.client_id WHERE q.id = ?`
-    )
-    .get(tok.entity_id);
-  if (!q) return res.status(404).send('Quotation not found');
-  const items = await db.prepare(`SELECT * FROM quotation_items WHERE quotation_id = ? ORDER BY sort_order, id`).all(q.id);
-  res.type('html').send(quoteHtml(q, items));
+  try {
+    const tok = await resolveToken(req.params.token);
+    if (!tok || tok.entity_type !== 'quotation') {
+      return res.status(404).type('html').send(expiredPage('Quotation link expired or invalid'));
+    }
+    const q = await db
+      .prepare(
+        `SELECT q.*, c.name AS client_name, c.location AS client_location FROM quotations q
+         LEFT JOIN clients c ON c.id = q.client_id WHERE q.id = ?`
+      )
+      .get(tok.entity_id);
+    if (!q) return res.status(404).type('html').send(expiredPage('Quotation not found'));
+    const items = await db
+      .prepare(`SELECT * FROM quotation_items WHERE quotation_id = ? ORDER BY sort_order, id`)
+      .all(q.id);
+    res.type('html').send(quoteHtml(q, items));
+  } catch (err) {
+    console.error('print quote', err);
+    res.status(500).type('html').send(expiredPage('Could not open quotation'));
+  }
 });
 
 router.get('/invoice/:token', async (req, res) => {
-  const tok = resolveToken(req.params.token);
-  if (!tok || tok.entity_type !== 'invoice') return res.status(404).send('Link expired or invalid');
-  const inv = await db.prepare(`SELECT * FROM invoices WHERE id = ?`).get(tok.entity_id);
-  if (!inv) return res.status(404).send('Invoice not found');
-  const client = inv.client_id ? await db.prepare(`SELECT * FROM clients WHERE id = ?`).get(inv.client_id) : null;
-  const items = await db.prepare(`SELECT * FROM invoice_items WHERE invoice_id = ? ORDER BY sort_order, id`).all(inv.id);
-  res.type('html').send(invoiceHtml(inv, items, client));
+  try {
+    const tok = await resolveToken(req.params.token);
+    if (!tok || tok.entity_type !== 'invoice') {
+      return res.status(404).type('html').send(expiredPage('Invoice link expired or invalid'));
+    }
+    const inv = await db.prepare(`SELECT * FROM invoices WHERE id = ?`).get(tok.entity_id);
+    if (!inv) return res.status(404).type('html').send(expiredPage('Invoice not found'));
+    const client = inv.client_id ? await db.prepare(`SELECT * FROM clients WHERE id = ?`).get(inv.client_id) : null;
+    const items = await db
+      .prepare(`SELECT * FROM invoice_items WHERE invoice_id = ? ORDER BY sort_order, id`)
+      .all(inv.id);
+    res.type('html').send(invoiceHtml(inv, items, client));
+  } catch (err) {
+    console.error('print invoice', err);
+    res.status(500).type('html').send(expiredPage('Could not open invoice'));
+  }
 });
+
+function expiredPage(msg) {
+  return `<!doctype html><html><head><meta charset="utf-8"/><title>Link unavailable</title>
+  <style>body{font-family:system-ui,sans-serif;max-width:420px;margin:64px auto;padding:24px;color:#111}
+  a{color:#0b1f33;font-weight:700}</style></head><body>
+  <h1>${esc(msg)}</h1>
+  <p>Ask DeepKamal ops to send a fresh PDF link from Invoices → PDF.</p>
+  <p><a href="/">Open DeepKamal app</a></p>
+  </body></html>`;
+}
 
 module.exports = router;

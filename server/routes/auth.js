@@ -125,8 +125,24 @@ async function beginLoginOtp(user, res) {
   }
 }
 
+function rolePortalLabel(role) {
+  if (role === 'admin') return 'Owner';
+  if (role === 'manager') return 'Manager';
+  if (role === 'resource') return 'Partner';
+  if (role === 'customer') return 'Customer';
+  return role;
+}
+
+function assertExpectedRole(user, expectedRole) {
+  if (!expectedRole) return null;
+  const allowed = ['admin', 'manager', 'resource', 'customer'];
+  if (!allowed.includes(expectedRole)) return null;
+  if (user.role === expectedRole) return null;
+  return `This link is for the ${rolePortalLabel(expectedRole)} portal only. Your account is ${rolePortalLabel(user.role)}.`;
+}
+
 router.post('/login', async (req, res) => {
-  const { email, phone, password, pin, skipOtp } = req.body || {};
+  const { email, phone, password, pin, expectedRole } = req.body || {};
   const login = email || phone;
   if (!login || (!password && !pin)) {
     return res.status(400).json({ error: 'Email/phone and password or PIN are required' });
@@ -134,23 +150,44 @@ router.post('/login', async (req, res) => {
 
   const auth = await authenticateCredentials(login, password, pin);
   if (auth.error) return res.status(401).json({ error: auth.error });
-  const user = auth.user;
 
-  // Dev escape only when explicitly requested AND no SMS/email infra — still preferred path is OTP
-  if (skipOtp === true && process.env.ALLOW_SKIP_LOGIN_OTP === '1') {
-    const token = signToken(user);
-    return res.json({ token, user: publicUser(user) });
+  const roleErr = assertExpectedRole(auth.user, expectedRole);
+  if (roleErr) return res.status(403).json({ error: roleErr });
+
+  // Password/PIN path: sign in directly (OTP is a separate optional method)
+  const token = signToken(auth.user);
+  return res.json({ token, user: publicUser(auth.user), method: 'password' });
+});
+
+/** Passwordless OTP login — send code to account phone/email */
+router.post('/request-login-otp', async (req, res) => {
+  const { email, phone, expectedRole } = req.body || {};
+  const login = email || phone;
+  if (!login) return res.status(400).json({ error: 'Email or 10-digit mobile is required' });
+
+  const user = await findUserByLogin(login);
+  if (!user) return res.status(401).json({ error: 'No account found for that email / mobile' });
+
+  const roleErr = assertExpectedRole(user, expectedRole);
+  if (roleErr) return res.status(403).json({ error: roleErr });
+
+  const dest = otpTargetFor(user);
+  if (!dest || dest.channel !== 'sms') {
+    return res.status(400).json({ error: 'No mobile number on this account for OTP login' });
   }
 
   return beginLoginOtp(user, res);
 });
 
 router.post('/verify-login-otp', async (req, res) => {
-  const { email, phone, code } = req.body || {};
+  const { email, phone, code, expectedRole } = req.body || {};
   const login = email || phone;
   if (!login || !code) return res.status(400).json({ error: 'Email/phone and OTP are required' });
   const user = await findUserByLogin(login);
   if (!user) return res.status(401).json({ error: 'Invalid session' });
+
+  const roleErr = assertExpectedRole(user, expectedRole);
+  if (roleErr) return res.status(403).json({ error: roleErr });
 
   const dest = otpTargetFor(user);
   if (!dest) return res.status(400).json({ error: 'No OTP destination on account' });
@@ -165,14 +202,16 @@ router.post('/verify-login-otp', async (req, res) => {
   if (!check.ok) return res.status(401).json({ error: check.error });
 
   const token = signToken(user);
-  res.json({ token, user: publicUser(user) });
+  res.json({ token, user: publicUser(user), method: 'otp' });
 });
 
 router.post('/resend-login-otp', async (req, res) => {
-  const { email, phone, password, pin } = req.body || {};
-  const auth = await authenticateCredentials(email || phone, password, pin);
-  if (auth.error) return res.status(401).json({ error: auth.error });
-  return beginLoginOtp(auth.user, res);
+  const { email, phone } = req.body || {};
+  const login = email || phone;
+  if (!login) return res.status(400).json({ error: 'Email or mobile is required' });
+  const user = await findUserByLogin(login);
+  if (!user) return res.status(401).json({ error: 'No account found for that email / mobile' });
+  return beginLoginOtp(user, res);
 });
 
 /** Customer self-registration → user + client + site profiles */
@@ -298,7 +337,10 @@ router.post('/register/partner', async (req, res) => {
       .prepare(`INSERT INTO activity_log (user_id, message, entity_type, entity_id) VALUES (?, ?, 'user', ?)`)
       .run(user.id, `Partner registered · ${phoneNum} · ${eng}`, user.id);
 
-    // Attach one-time PIN reveal on the OTP challenge response
+    // Reveal auto-PIN only off Vercel / when OTP_REVEAL=1 (never as default prod leak)
+    const revealPin =
+      !pin &&
+      (!process.env.VERCEL || String(process.env.OTP_REVEAL || '').trim() === '1');
     const dest = otpTargetFor(user);
     if (!dest) {
       const token = signToken(user);
@@ -306,7 +348,7 @@ router.post('/register/partner', async (req, res) => {
         token,
         user: publicUser(user),
         registered: true,
-        starterPin: pin ? undefined : pinValue
+        ...(revealPin ? { starterPin: pinValue } : {})
       });
     }
     const issued = await issueOtp({
@@ -329,8 +371,9 @@ router.post('/register/partner', async (req, res) => {
       phone: user.phone,
       registered: true,
       role: 'resource',
-      starterPin: pin ? undefined : pinValue,
+      ...(revealPin ? { starterPin: pinValue } : {}),
       expiresAt: issued.expiresAt,
+      smsStatus: issued.smsStatus || issued.delivery?.status || null,
       ...(issued.devCode ? { devCode: issued.devCode } : {})
     });
   } catch (err) {
@@ -347,7 +390,7 @@ router.get('/me', requireAuth, async (req, res) => {
   res.json({ user: publicUser(user) });
 });
 
-router.get('/directory', async (_req, res) => {
+router.get('/directory', requireAuth, requireRole('admin', 'manager'), async (_req, res) => {
   const people = (await db
     .prepare(
       `SELECT name, email, role, job_title FROM users
@@ -364,8 +407,45 @@ router.get('/directory', async (_req, res) => {
   res.json({ people });
 });
 
+/** Owner (admin) must verify SMS OTP before password change */
+router.post('/request-change-password-otp', requireAuth, async (req, res) => {
+  const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+  if (!user) return res.status(404).json({ error: 'User not found' });
+  if (user.role !== 'admin') {
+    return res.status(403).json({ error: 'OTP password change is required for owner only' });
+  }
+  const dest = otpTargetFor(user);
+  if (!dest || dest.channel !== 'sms') {
+    return res.status(400).json({ error: 'Owner account needs a mobile number for OTP' });
+  }
+  try {
+    const issued = await issueOtp({
+      purpose: 'change_password',
+      target: dest.target,
+      channel: dest.channel,
+      userId: user.id,
+      entityType: 'user',
+      entityId: user.id,
+      subject: 'DeepKamal password change OTP',
+      bodyPrefix: 'Your DeepKamal password-change code is'
+    });
+    return res.json({
+      ok: true,
+      requiresOtp: true,
+      purpose: 'change_password',
+      targetMasked: maskTarget(dest.target),
+      channel: dest.channel,
+      expiresAt: issued.expiresAt,
+      smsStatus: issued.smsStatus || issued.delivery?.status || null,
+      ...(issued.devCode ? { devCode: issued.devCode } : {})
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message || 'Could not send OTP' });
+  }
+});
+
 router.post('/change-password', requireAuth, async (req, res) => {
-  const { currentPassword, newPassword } = req.body || {};
+  const { currentPassword, newPassword, otp } = req.body || {};
   if (!newPassword || String(newPassword).length < 6) {
     return res.status(400).json({ error: 'New password must be at least 6 characters' });
   }
@@ -375,6 +455,24 @@ router.post('/change-password', requireAuth, async (req, res) => {
     if (!currentPassword || !bcrypt.compareSync(String(currentPassword), user.password_hash)) {
       return res.status(401).json({ error: 'Current password is incorrect' });
     }
+  }
+  if (user.role === 'admin') {
+    const code = String(otp || '').trim();
+    if (!/^\d{6}$/.test(code)) {
+      return res.status(400).json({ error: 'Owner password change requires the 6-digit SMS OTP' });
+    }
+    const dest = otpTargetFor(user);
+    if (!dest || dest.channel !== 'sms') {
+      return res.status(400).json({ error: 'Owner account needs a mobile number for OTP' });
+    }
+    const check = await verifyOtp({
+      purpose: 'change_password',
+      target: dest.target,
+      code,
+      entityType: 'user',
+      entityId: user.id
+    });
+    if (!check.ok) return res.status(401).json({ error: check.error || 'Invalid OTP' });
   }
   await db.prepare(`UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?`).run(
     bcrypt.hashSync(String(newPassword), 10),

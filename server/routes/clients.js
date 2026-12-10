@@ -1,6 +1,7 @@
 const express = require('express');
 const db = require('../db');
 const { requireAuth, requireRole } = require('../middleware/auth');
+const { photosForClient, photoCountForClient, resolveSiteWorkId, insertPhoto, sanitizePhotoData } = require('../lib/work-photos');
 
 const router = express.Router();
 
@@ -22,9 +23,11 @@ async function mapClient(c) {
     sitesCount: c.sites_count,
     openTickets,
     quoteCount,
+    photoCount: await photoCountForClient(c.id),
     amcStatus: c.amc_status,
     amcExpires: c.amc_expires,
     referralCode: c.referral_code,
+    billingMode: c.billing_mode || 'standard',
     sites: sites.map((s) => ({
       id: s.id,
       name: s.name,
@@ -48,6 +51,157 @@ router.get('/', requireAuth, async (req, res) => {
   res.json({ clients: await Promise.all(clients.map(mapClient)) });
 });
 
+function cell(row, aliases) {
+  const map = {};
+  Object.keys(row || {}).forEach((k) => {
+    map[String(k).toLowerCase().replace(/[^a-z0-9]/g, '')] = row[k];
+  });
+  for (const a of aliases) {
+    const v = map[String(a).toLowerCase().replace(/[^a-z0-9]/g, '')];
+    if (v != null && String(v).trim() !== '') return String(v).trim();
+  }
+  return '';
+}
+
+async function createClientRecord(body) {
+  const name = String(body.name || '').trim();
+  if (!name) throw Object.assign(new Error('Client name is required'), { status: 400 });
+  const mode = body.billingMode === 'running_account' ? 'running_account' : 'standard';
+  const result = await db
+    .prepare(
+      `INSERT INTO clients (name, location, sites_count, amc_status, referral_code, phone, email, gstin, address, contact_person, billing_mode)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      name,
+      body.location || null,
+      body.sitesCount || 1,
+      body.amcStatus || 'Active AMC',
+      name.replace(/\s+/g, '').slice(0, 8).toUpperCase() + '250',
+      body.phone || null,
+      body.email || null,
+      body.gstin || null,
+      body.address || body.location || null,
+      body.contactPerson || null,
+      mode
+    );
+  const clientId = result.lastInsertRowid;
+  await db.prepare(`INSERT INTO sites (client_id, name, address, city) VALUES (?, ?, ?, ?)`).run(
+    clientId,
+    body.siteName || 'Main site',
+    body.address || body.location || null,
+    body.location || null
+  );
+  return mapClient(await db.prepare('SELECT * FROM clients WHERE id = ?').get(clientId));
+}
+
+router.post('/import', requireAuth, requireRole('admin', 'manager'), async (req, res) => {
+  const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+  if (!rows.length) return res.status(400).json({ error: 'No rows to import' });
+  const created = [];
+  const updated = [];
+  const skipped = [];
+  for (const raw of rows) {
+    const name = cell(raw, ['name', 'client', 'company', 'party', 'clientname']);
+    if (!name) {
+      skipped.push({ reason: 'missing name', row: raw });
+      continue;
+    }
+    const phone = cell(raw, ['phone', 'mobile', 'contact', 'mobileno']);
+    const gstin = cell(raw, ['gstin', 'gst', 'gstno']);
+    const email = cell(raw, ['email', 'mail']);
+    const location = cell(raw, ['city', 'location', 'place', 'placeofsupply']);
+    const address = cell(raw, ['address', 'siteaddress', 'billingaddress']);
+    const contactPerson = cell(raw, ['contactperson', 'person', 'contactname']);
+    const siteName = cell(raw, ['site', 'sitename']) || 'Main site';
+    const billingRaw = cell(raw, ['billingmode', 'billing', 'mode']).toLowerCase();
+    const billingMode = /ra|running/.test(billingRaw) ? 'running_account' : 'standard';
+
+    let existing = null;
+    if (phone) existing = await db.prepare('SELECT * FROM clients WHERE phone = ?').get(phone);
+    if (!existing && gstin) existing = await db.prepare('SELECT * FROM clients WHERE gstin = ?').get(gstin);
+    if (!existing) {
+      existing = await db
+        .prepare('SELECT * FROM clients WHERE LOWER(name) = LOWER(?) AND COALESCE(location, \'\') = COALESCE(?, \'\')')
+        .get(name, location || '');
+    }
+
+    if (existing) {
+      await db
+        .prepare(
+          `UPDATE clients SET
+            phone = COALESCE(?, phone),
+            email = COALESCE(?, email),
+            gstin = COALESCE(?, gstin),
+            address = COALESCE(?, address),
+            contact_person = COALESCE(?, contact_person),
+            location = COALESCE(?, location)
+           WHERE id = ?`
+        )
+        .run(
+          phone || null,
+          email || null,
+          gstin || null,
+          address || null,
+          contactPerson || null,
+          location || null,
+          existing.id
+        );
+      updated.push(await mapClient(await db.prepare('SELECT * FROM clients WHERE id = ?').get(existing.id)));
+    } else {
+      created.push(
+        await createClientRecord({
+          name,
+          phone,
+          email,
+          gstin,
+          location,
+          address,
+          contactPerson,
+          siteName,
+          billingMode
+        })
+      );
+    }
+  }
+  res.json({
+    ok: true,
+    created: created.length,
+    updated: updated.length,
+    skipped: skipped.length,
+    clients: [...created, ...updated]
+  });
+});
+
+router.get('/:id/gallery', requireAuth, requireRole('admin', 'manager', 'resource'), async (req, res) => {
+  const client = await db.prepare('SELECT * FROM clients WHERE id = ?').get(req.params.id);
+  if (!client) return res.status(404).json({ error: 'Client not found' });
+  const photos = await photosForClient(client.id, { includeData: true });
+  res.json({ client: { id: client.id, name: client.name }, photos });
+});
+
+router.post('/:id/gallery', requireAuth, requireRole('admin', 'manager'), async (req, res) => {
+  const client = await db.prepare('SELECT * FROM clients WHERE id = ?').get(req.params.id);
+  if (!client) return res.status(404).json({ error: 'Client not found' });
+  let photoData;
+  try {
+    photoData = sanitizePhotoData(req.body?.photoData);
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+  if (!photoData) return res.status(400).json({ error: 'Photo is required' });
+  const siteWorkId = await resolveSiteWorkId({ clientId: client.id });
+  await insertPhoto({
+    siteWorkId,
+    userId: req.user.id,
+    notes: req.body?.notes || `Site photo · ${client.name}`,
+    photoData,
+    capturedAt: new Date().toISOString()
+  });
+  const photos = await photosForClient(client.id, { includeData: true });
+  res.status(201).json({ ok: true, photos });
+});
+
 router.get('/:id', requireAuth, async (req, res) => {
   const client = await db.prepare('SELECT * FROM clients WHERE id = ?').get(req.params.id);
   if (!client) return res.status(404).json({ error: 'Client not found' });
@@ -55,45 +209,24 @@ router.get('/:id', requireAuth, async (req, res) => {
 });
 
 router.post('/', requireAuth, requireRole('admin', 'manager'), async (req, res) => {
-  const { name, location, address, phone, email, gstin, contactPerson, sitesCount, amcStatus, siteName } =
-    req.body || {};
-  if (!name) return res.status(400).json({ error: 'Client name is required' });
-
-  const result = await db
-    .prepare(
-      `INSERT INTO clients (name, location, sites_count, amc_status, referral_code, phone, email, gstin, address, contact_person)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .run(
-      name.trim(),
-      location || null,
-      sitesCount || 1,
-      amcStatus || 'Active AMC',
-      name.replace(/\s+/g, '').slice(0, 8).toUpperCase() + '250',
-      phone || null,
-      email || null,
-      gstin || null,
-      address || location || null,
-      contactPerson || null
-    );
-
-  const clientId = result.lastInsertRowid;
-  await db.prepare(`INSERT INTO sites (client_id, name, address, city) VALUES (?, ?, ?, ?)`).run(
-    clientId,
-    siteName || 'Main site',
-    address || location || null,
-    location || null
-  );
-
-  res.status(201).json({
-    client: await mapClient(await db.prepare('SELECT * FROM clients WHERE id = ?').get(clientId))
-  });
+  try {
+    const client = await createClientRecord(req.body || {});
+    res.status(201).json({ client });
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message || 'Failed to add client' });
+  }
 });
 
 router.patch('/:id', requireAuth, requireRole('admin', 'manager'), async (req, res) => {
   const client = await db.prepare('SELECT * FROM clients WHERE id = ?').get(req.params.id);
   if (!client) return res.status(404).json({ error: 'Client not found' });
   const b = req.body || {};
+  const billingMode =
+    b.billingMode === 'running_account'
+      ? 'running_account'
+      : b.billingMode === 'standard'
+        ? 'standard'
+        : null;
   await db.prepare(
     `UPDATE clients SET
       name = COALESCE(?, name),
@@ -104,7 +237,8 @@ router.patch('/:id', requireAuth, requireRole('admin', 'manager'), async (req, r
       gstin = COALESCE(?, gstin),
       contact_person = COALESCE(?, contact_person),
       amc_status = COALESCE(?, amc_status),
-      sites_count = COALESCE(?, sites_count)
+      sites_count = COALESCE(?, sites_count),
+      billing_mode = COALESCE(?, billing_mode)
      WHERE id = ?`
   ).run(
     b.name || null,
@@ -116,6 +250,7 @@ router.patch('/:id', requireAuth, requireRole('admin', 'manager'), async (req, r
     b.contactPerson || null,
     b.amcStatus || null,
     b.sitesCount != null ? Number(b.sitesCount) : null,
+    billingMode,
     client.id
   );
   res.json({ client: await mapClient(await db.prepare('SELECT * FROM clients WHERE id = ?').get(client.id)) });

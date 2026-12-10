@@ -17,7 +17,9 @@
     "supabase:check": "node scripts/check-supabase.js",
     "backup": "node scripts/backup-db.js",
     "backup:nightly": "node scripts/nightly-backup.js",
-    "db:export-supabase": "node scripts/export-supabase.js"
+    "db:export-supabase": "node scripts/export-supabase.js",
+    "prod:check": "node scripts/prod-ready-check.js",
+    "vercel:env": "node scripts/show-vercel-env.js"
   },
   "engines": {
     "node": "26.x"

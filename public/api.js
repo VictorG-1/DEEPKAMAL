@@ -73,6 +73,10 @@
 
     put(path, body) {
       return this.request(path, { method: 'PUT', body: JSON.stringify(body) });
+    },
+
+    del(path) {
+      return this.request(path, { method: 'DELETE' });
     }
   };
 

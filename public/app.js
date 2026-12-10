@@ -6,6 +6,25 @@ const esc = (v) =>
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 
+function t(key, fallback) {
+  if (window.DKI18n) return DKI18n.t(key, fallback);
+  return fallback != null ? fallback : key;
+}
+
+function tf(key, vars = {}, fallback) {
+  let s = t(key, fallback);
+  Object.keys(vars).forEach((k) => {
+    s = String(s).replace(new RegExp(`\\{${k}\\}`, 'g'), vars[k]);
+  });
+  return s;
+}
+
+function applyI18n(root = document) {
+  if (!window.DKI18n) return;
+  DKI18n.bindLangSwitchers(root);
+  DKI18n.applyDom(root);
+}
+
 const PASSWORD = 'DeepKamal@1';
 const state = {
   view: 'home',
@@ -32,6 +51,16 @@ const state = {
   materialColor: 'all',
   materialQuery: '',
   quoteLines: [],
+  quoteRooms: [],
+  quoteLineSearch: '',
+  quoteFilter: 'all',
+  clientSearch: '',
+  clientListQuery: '',
+  quoteHitIndex: 0,
+  attendanceDate: new Date().toISOString().slice(0, 10),
+  attendanceMonth: new Date().toISOString().slice(0, 7),
+  attendanceDateColumns: [],
+  accountNotes: [],
   quoteMeta: defaultQuoteMeta(),
   quoteViewId: null,
   quoteDetail: null,
@@ -39,7 +68,8 @@ const state = {
   movements: [],
   banks: [],
   feedback: [],
-  feedbackAvg: null
+  feedbackAvg: null,
+  complaints: []
 };
 
 function defaultQuoteMeta() {
@@ -59,8 +89,13 @@ function defaultQuoteMeta() {
     quoteDate: d.toISOString().slice(0, 10),
     validUntil: valid.toISOString().slice(0, 10),
     discountPct: 0,
+    defaultGstPct: 18,
+    advanceMode: 'percent', // percent | amount | full
     firstPaymentPct: 40,
+    firstPaymentAmount: 0,
     gstMode: 'exclusive',
+    pricingMode: 'with_material', // with_material | without_material | point_wise
+    drawingNotes: '',
     paymentTerms:
       '40% advance against PO / accepted quotation · 40% on material delivery at site · 20% on completion & handover',
     deliveryTerms:
@@ -80,8 +115,10 @@ const NAV = {
     ['home', 'Overview'],
     ['dispatch', 'Dispatch'],
     ['tickets', 'Tickets'],
-    ['quotations', 'Quotations'],
+    ['attendance', 'Attendance'],
+    ['complaints', 'Complaints'],
     ['invoices', 'Invoices'],
+    ['quotations', 'Quotations'],
     ['assets', 'Assets'],
     ['amc', 'AMC'],
     ['inventory', 'Inventory'],
@@ -92,7 +129,6 @@ const NAV = {
     ['clients', 'Clients'],
     ['services', 'Services'],
     ['orders', 'Bookings'],
-    ['attendance', 'Attendance'],
     ['approvals', 'Approvals'],
     ['notifications', 'Alerts'],
     ['banks', 'Banks'],
@@ -105,8 +141,10 @@ const NAV = {
     ['home', 'Overview'],
     ['dispatch', 'Dispatch'],
     ['tickets', 'Tickets'],
-    ['quotations', 'Quotations'],
+    ['attendance', 'Attendance'],
+    ['complaints', 'Complaints'],
     ['invoices', 'Invoices'],
+    ['quotations', 'Quotations'],
     ['assets', 'Assets'],
     ['amc', 'AMC'],
     ['inventory', 'Inventory'],
@@ -114,17 +152,14 @@ const NAV = {
     ['costing', 'Job costing'],
     ['works', 'Site works'],
     ['people', 'Team'],
-    ['clients', 'Clients'],
     ['orders', 'Bookings'],
-    ['attendance', 'Attendance'],
-    ['approvals', 'Approvals'],
     ['notifications', 'Alerts'],
-    ['feedback', 'Feedback'],
     ['charts', 'Charts'],
     ['account', 'Account']
   ],
   resource: [
     ['home', 'Jobs'],
+    ['people', 'Team / KYC'],
     ['orders', 'Bookings'],
     ['account', 'Account']
   ],
@@ -134,6 +169,7 @@ const NAV = {
     ['quotations', 'Quotes'],
     ['invoices', 'Invoices'],
     ['orders', 'My bookings'],
+    ['complaints', 'Complaints'],
     ['account', 'Account']
   ]
 };
@@ -174,10 +210,17 @@ async function ensureViewData(view) {
       tasks.push(API.get('/tickets').then((d) => (state.tickets = d.tickets)));
     }
     if (view === 'attendance') {
+      const q = new URLSearchParams({
+        month: state.attendanceMonth || new Date().toISOString().slice(0, 7),
+        date: state.attendanceDate || new Date().toISOString().slice(0, 10)
+      });
       tasks.push(
-        API.get('/attendance').then((d) => {
+        API.get(`/attendance?${q}`).then((d) => {
           state.attendance = d.attendance || [];
           state.payrollTotal = d.payrollTotal || 0;
+          state.attendanceDateColumns = d.dateColumns || [];
+          state.attendanceMonth = d.month || state.attendanceMonth;
+          state.attendanceDate = d.date || state.attendanceDate;
         })
       );
       if (role === 'admin' || role === 'manager') {
@@ -229,6 +272,17 @@ async function ensureViewData(view) {
           })
           .catch(() => {})
       );
+      tasks.push(
+        API.get('/account-notes')
+          .then((d) => (state.accountNotes = d.notes || []))
+          .catch(() => (state.accountNotes = []))
+      );
+      if (!state.clients?.length) {
+        tasks.push(API.get('/clients').then((d) => (state.clients = d.clients || [])).catch(() => {}));
+      }
+      if (!state.vendors?.length) {
+        tasks.push(API.get('/vendors').then((d) => (state.vendors = d.vendors || [])).catch(() => {}));
+      }
     }
     if (view === 'procurement') {
       tasks.push(API.get('/vendors').then((d) => (state.vendors = d.vendors || [])).catch(() => {}));
@@ -236,6 +290,15 @@ async function ensureViewData(view) {
     }
     if (view === 'costing') {
       tasks.push(API.get('/costing').then((d) => (state.jobCosts = d.costs || [])).catch(() => (state.jobCosts = [])));
+    }
+    if (view === 'works') {
+      tasks.push(API.get('/works').then((d) => (state.works = d.works || [])).catch(() => {}));
+      if (!state.clients?.length && (role === 'admin' || role === 'manager')) {
+        tasks.push(API.get('/clients').then((d) => (state.clients = d.clients || [])).catch(() => {}));
+      }
+    }
+    if (view === 'clients' && role === 'admin') {
+      tasks.push(API.get('/clients').then((d) => (state.clients = d.clients || [])).catch(() => {}));
     }
     if (view === 'approvals') {
       tasks.push(
@@ -247,6 +310,9 @@ async function ensureViewData(view) {
     }
     if (view === 'database') {
       tasks.push(checkDb(true));
+    }
+    if (view === 'complaints') {
+      tasks.push(API.get('/complaints').then((d) => (state.complaints = d.complaints || [])).catch(() => {}));
     }
     if (tasks.length) await Promise.all(tasks);
   } catch (err) {
@@ -272,7 +338,10 @@ function pushHistory(fromView) {
 }
 
 async function goView(view, opts = {}) {
-  const next = view || 'home';
+  let next = view || 'home';
+  if (API.user?.role === 'manager' && ['clients', 'approvals', 'feedback'].includes(next)) {
+    next = 'home';
+  }
   const { replace = false, skipHistory = false, silent = false } = opts;
   if (!skipHistory && !replace && state.view && state.view !== next) {
     pushHistory(state.view);
@@ -338,6 +407,16 @@ document.getElementById('sheetClose').onclick = closeSheet;
 document.getElementById('sheet').addEventListener('click', (e) => {
   if (e.target.id === 'sheet') closeSheet();
 });
+document.getElementById('opsPopupClose')?.addEventListener('click', dismissOpsPopup);
+document.getElementById('opsPopupDismiss')?.addEventListener('click', dismissOpsPopup);
+document.getElementById('opsPopupTickets')?.addEventListener('click', () => {
+  dismissOpsPopup();
+  goView('tickets');
+});
+document.getElementById('opsPopupComplaints')?.addEventListener('click', () => {
+  dismissOpsPopup();
+  goView('complaints');
+});
 
 function showLoginOnly() {
   const login = document.getElementById('loginScreen');
@@ -352,6 +431,18 @@ function showLoginOnly() {
   }
   document.body.classList.add('on-login');
   document.body.classList.remove('in-app');
+  if (typeof showAuthStep !== 'function') return;
+  const portalRole = portalRoleFromLocation();
+  if (portalRole) openSignIn(portalRole);
+  else if (authUi?.role && authUi.step && authUi.step !== 'choose-role' && authUi.step !== 'otp') {
+    applyPortalChrome(authUi.role);
+    showAuthStep(authUi.step);
+  } else {
+    applyPortalChrome(null);
+    showAuthStep('choose-role');
+  }
+  applyI18n(document.getElementById('loginScreen') || document);
+  if (authUi?.step === 'sign-in') syncSignInStep();
 }
 
 function showAppOnly() {
@@ -447,18 +538,21 @@ async function doLogin(login, password) {
   setBusy(true, 'Signing in…');
   try {
     const loginValue = String(login || '').trim();
-    const body = { password: String(password || '') };
+    const body = {
+      password: String(password || ''),
+      expectedRole: authUi.role || portalRoleFromLocation() || undefined
+    };
     if (tenDigitPhone(loginValue)) body.phone = tenDigitPhone(loginValue);
     else body.email = loginValue;
     const data = await API.post('/auth/login', body);
     if (data.token && data.user) {
+      assertPortalRole(data.user);
       API.setSession(data.token, data.user);
+      const path = portalPathForRole(data.user.role);
+      if (portalRoleFromLocation() !== data.user.role && path !== location.pathname) {
+        history.replaceState({}, '', path);
+      }
       await enterApp();
-      return;
-    }
-    if (data.requiresOtp) {
-      setBusy(false);
-      await promptLoginOtp(loginValue, password, data);
       return;
     }
     throw new Error('Login failed');
@@ -467,55 +561,387 @@ async function doLogin(login, password) {
   }
 }
 
-function setLoginMainHidden(hidden) {
-  const card = document.querySelector('.login-card');
-  if (!card) return;
-  card.querySelectorAll('.cred-box, .manual-login, .reg-tabs, .reg-form, .login-sub').forEach((el) => {
-    if (el.id === 'loginOtpHint') return;
-    el.hidden = hidden;
-  });
-  const h2 = card.querySelector('h2');
-  if (h2) h2.hidden = hidden;
+async function doLoginWithOtp(login) {
+  setBusy(true, 'Sending OTP…');
+  try {
+    const loginValue = String(login || '').trim();
+    const body = {
+      expectedRole: authUi.role || portalRoleFromLocation() || undefined
+    };
+    if (tenDigitPhone(loginValue)) body.phone = tenDigitPhone(loginValue);
+    else body.email = loginValue;
+    const data = await API.post('/auth/request-login-otp', body);
+    if (data.token && data.user) {
+      API.setSession(data.token, data.user);
+      await enterApp();
+      return;
+    }
+    if (data.requiresOtp) {
+      setBusy(false);
+      await promptLoginOtp(loginValue, '', data);
+      return;
+    }
+    throw new Error('Could not send OTP');
+  } finally {
+    setBusy(false);
+  }
 }
 
-function promptLoginOtp(login, password, challenge) {
-  return new Promise((resolve, reject) => {
-    const panel = document.getElementById('loginOtpPanel');
+function isLocalHost() {
+  const h = location.hostname;
+  return h === 'localhost' || h === '127.0.0.1' || h === '0.0.0.0' || h === '::1';
+}
+
+const AUTH_ROLES = {
+  admin: {
+    label: 'Owner',
+    title: 'Owner sign in',
+    sub: 'Sign in with <strong>password</strong> or <strong>SMS OTP</strong> (email or mobile).',
+    demoEmail: 'owner@deepkamal.in',
+    demoPass: 'DeepKamal@1',
+    demoHint: 'owner@deepkamal.in · 9320581271',
+    canRegister: false,
+    passwordLabel: 'Password'
+  },
+  manager: {
+    label: 'Manager',
+    title: 'Manager sign in',
+    sub: 'Sign in with <strong>password</strong> or <strong>SMS OTP</strong>.',
+    demoEmail: 'manager@deepkamal.in',
+    demoPass: 'DeepKamal@1',
+    demoHint: 'manager@deepkamal.in',
+    canRegister: false,
+    passwordLabel: 'Password'
+  },
+  resource: {
+    label: 'Partner',
+    title: 'Partner sign in',
+    sub: 'Sign in with <strong>password/PIN</strong> or <strong>SMS OTP</strong>.',
+    demoEmail: 'partner@deepkamal.in',
+    demoPass: 'DeepKamal@1',
+    demoHint: 'partner@deepkamal.in',
+    canRegister: true,
+    registerStep: 'register-partner',
+    passwordLabel: 'Password / PIN'
+  },
+  customer: {
+    label: 'Customer',
+    title: 'Customer sign in',
+    sub: 'Sign in with <strong>password</strong> or <strong>SMS OTP</strong>.',
+    demoEmail: 'customer@deepkamal.in',
+    demoPass: 'DeepKamal@1',
+    demoHint: 'customer@deepkamal.in',
+    canRegister: true,
+    registerStep: 'register-customer',
+    passwordLabel: 'Password'
+  }
+};
+
+const authUi = {
+  step: 'choose-role',
+  role: null,
+  method: 'password',
+  otpReturnStep: 'sign-in'
+};
+
+function showAuthStep(step) {
+  authUi.step = step;
+  if (step === 'choose-role') authUi.role = null;
+  document.querySelectorAll('[data-login-step]').forEach((el) => {
+    el.hidden = el.dataset.loginStep !== step;
+  });
+  if (step === 'sign-in') syncSignInStep();
+}
+
+function setAuthMethod(method) {
+  authUi.method = method === 'otp' ? 'otp' : 'password';
+  document.querySelectorAll('[data-auth-method]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.authMethod === authUi.method);
+  });
+  const passLabel = document.getElementById('loginPasswordLabel');
+  const passInput = document.getElementById('loginPassword');
+  const submitBtn = document.getElementById('loginSubmitBtn');
+  const otpMode = authUi.method === 'otp';
+  if (passLabel) passLabel.hidden = otpMode;
+  if (passInput) {
+    passInput.required = !otpMode;
+    if (otpMode) passInput.value = '';
+  }
+  if (submitBtn) submitBtn.textContent = otpMode ? t('sendOtp', 'Send OTP') : t('signIn', 'Sign in');
+}
+
+function syncSignInStep() {
+  const cfg = AUTH_ROLES[authUi.role] || AUTH_ROLES.admin;
+  const title = document.getElementById('signInTitle');
+  const sub = document.getElementById('signInSub');
+  const passCaption = document.getElementById('loginPasswordCaption');
+  const regSwitch = document.getElementById('registerSwitch');
+  const demoBtn = document.getElementById('demoLoginBtn');
+  const demoLabel = document.getElementById('demoLoginLabel');
+  const demoHint = document.getElementById('demoLoginHint');
+  const email = document.getElementById('loginEmail');
+  const password = document.getElementById('loginPassword');
+  const err = document.getElementById('loginError');
+
+  const titleKey =
+    authUi.role === 'admin'
+      ? 'ownerSignIn'
+      : authUi.role === 'manager'
+        ? 'managerSignIn'
+        : authUi.role === 'resource'
+          ? 'partnerSignIn'
+          : 'customerSignIn';
+  const subKey =
+    authUi.role === 'admin'
+      ? 'ownerSignInSub'
+      : authUi.role === 'manager'
+        ? 'managerSignInSub'
+        : authUi.role === 'resource'
+          ? 'partnerSignInSub'
+          : 'customerSignInSub';
+  const roleLabel =
+    authUi.role === 'admin'
+      ? t('owner', 'Owner')
+      : authUi.role === 'manager'
+        ? t('manager', 'Manager')
+        : authUi.role === 'resource'
+          ? t('partner', 'Partner')
+          : t('customer', 'Customer');
+
+  const showDemo = isLocalHost();
+  if (title) title.textContent = t(titleKey, cfg.title);
+  if (sub) sub.innerHTML = t(subKey, cfg.sub);
+  if (passCaption) {
+    passCaption.textContent =
+      authUi.role === 'resource' ? t('passwordOrPin', cfg.passwordLabel) : t('password', cfg.passwordLabel);
+  }
+  if (regSwitch) regSwitch.hidden = !cfg.canRegister;
+  if (demoBtn) {
+    demoBtn.hidden = !showDemo;
+    demoBtn.dataset.email = cfg.demoEmail;
+    demoBtn.dataset.pass = cfg.demoPass;
+  }
+  if (demoLabel) demoLabel.textContent = `${t('tryDemo', 'Try demo')} · ${roleLabel}`;
+  if (demoHint) demoHint.textContent = cfg.demoHint;
+  if (email && !email.value) email.value = showDemo ? cfg.demoEmail : '';
+  if (password && !password.value) password.value = showDemo ? cfg.demoPass : '';
+  if (err) err.textContent = '';
+  setAuthMethod(authUi.method || 'password');
+}
+
+function openSignIn(role) {
+  authUi.role = AUTH_ROLES[role] ? role : 'customer';
+  const email = document.getElementById('loginEmail');
+  const password = document.getElementById('loginPassword');
+  const cfg = AUTH_ROLES[authUi.role];
+  const showDemo = isLocalHost();
+  if (email) email.value = showDemo ? cfg.demoEmail : '';
+  if (password) password.value = showDemo ? cfg.demoPass : '';
+  applyPortalChrome(authUi.role);
+  showAuthStep('sign-in');
+}
+
+function openRegisterForRole() {
+  const cfg = AUTH_ROLES[authUi.role];
+  if (!cfg?.canRegister || !cfg.registerStep) return;
+  showAuthStep(cfg.registerStep);
+}
+
+function portalPathForRole(role) {
+  if (role === 'admin') return '/owner';
+  if (role === 'manager') return '/manager';
+  if (role === 'resource') return '/partner';
+  if (role === 'customer') return '/customer';
+  return '/';
+}
+
+function portalRoleFromLocation() {
+  const path = String(location.pathname || '/')
+    .replace(/\/+$/, '')
+    .toLowerCase();
+  const file = path.split('/').pop() || '';
+  const fromPath =
+    file === 'owner' || file === 'admin' || file === 'owner.html' || file === 'admin.html'
+      ? 'admin'
+      : file === 'manager' || file === 'manager.html'
+        ? 'manager'
+        : file === 'partner' ||
+            file === 'labour' ||
+            file === 'resource' ||
+            file === 'partner.html' ||
+            file === 'labour.html'
+          ? 'resource'
+          : file === 'customer' || file === 'customer.html'
+            ? 'customer'
+            : null;
+  if (fromPath) return fromPath;
+  const portal = new URLSearchParams(location.search).get('portal');
+  if (!portal) return null;
+  if (portal === 'admin' || portal === 'owner') return 'admin';
+  if (portal === 'manager') return 'manager';
+  if (portal === 'resource' || portal === 'partner' || portal === 'labour') return 'resource';
+  if (portal === 'customer') return 'customer';
+  return null;
+}
+
+/** @deprecated use portalRoleFromLocation */
+function portalRoleFromQuery() {
+  return portalRoleFromLocation();
+}
+
+function applyPortalChrome(role) {
+  const cfg = AUTH_ROLES[role];
+  const heroH = document.querySelector('#loginScreen .login-hero h1');
+  const heroP = document.querySelector('#loginScreen .login-hero p:not(.login-brand)');
+  const back = document.querySelector('[data-auth-back="choose-role"]');
+  if (!role || !cfg) {
+    if (heroH) heroH.setAttribute('data-i18n', 'heroTitle');
+    if (heroP) heroP.setAttribute('data-i18n', 'heroSub');
+    if (back) {
+      back.hidden = false;
+      back.textContent = t('roles', '← All portals');
+      back.onclick = () => {
+        location.href = '/';
+      };
+    }
+    return;
+  }
+  const titles = {
+    admin: 'Owner portal',
+    manager: 'Manager portal',
+    resource: 'Partner portal',
+    customer: 'Customer portal'
+  };
+  const subs = {
+    admin: 'Full ops · quotations · payroll · finance',
+    manager: 'Dispatch · crew · site follow-up',
+    resource: 'Jobs · attendance · wage claims',
+    customer: 'Book · track · approve quotations'
+  };
+  if (heroH) {
+    heroH.removeAttribute('data-i18n');
+    heroH.textContent = titles[role] || cfg.title;
+  }
+  if (heroP) {
+    heroP.removeAttribute('data-i18n');
+    heroP.textContent = subs[role] || '';
+  }
+  if (back) {
+    back.hidden = false;
+    back.textContent = '← All portals';
+    back.onclick = () => {
+      location.href = '/';
+    };
+  }
+  document.title = `DeepKamal · ${titles[role] || 'Login'}`;
+}
+
+function assertPortalRole(user) {
+  const expected = portalRoleFromLocation() || authUi.role;
+  if (!expected || !user?.role) return true;
+  if (user.role === expected) return true;
+  const wanted =
+    expected === 'admin'
+      ? 'Owner'
+      : expected === 'manager'
+        ? 'Manager'
+        : expected === 'resource'
+          ? 'Partner'
+          : 'Customer';
+  throw new Error(`This login is for the ${wanted} portal only. Use the correct link.`);
+}
+
+function bindPasswordToggles(root = document) {
+  root.querySelectorAll('[data-toggle-password]').forEach((btn) => {
+    if (btn.dataset.boundToggle === '1') return;
+    btn.dataset.boundToggle = '1';
+    btn.addEventListener('click', () => {
+      const input = document.getElementById(btn.dataset.togglePassword);
+      if (!input) return;
+      const show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      btn.textContent = show ? 'Hide' : 'Show';
+      btn.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+      btn.title = show ? 'Hide password' : 'Show password';
+      input.focus();
+    });
+  });
+}
+
+function applyOtpChallengeUi(challenge) {
+  const hint = document.getElementById('loginOtpHint');
+  const errEl = document.getElementById('loginOtpError');
+  const codeInput = document.getElementById('loginOtpCode');
+  if (errEl) errEl.textContent = '';
+  if (codeInput) codeInput.value = '';
+
+  const bits = [`SMS sent to ${challenge.targetMasked || 'your phone'}`];
+  if (challenge.smsStatus && challenge.smsStatus !== 'Sent') {
+    bits.push(`Status: ${challenge.smsStatus}`);
+  }
+  if (hint) hint.textContent = bits.join(' · ');
+  if (codeInput) codeInput.focus();
+}
+
+function promptLoginOtp(login, password, challenge, returnStep = 'sign-in') {
+  return new Promise((resolve) => {
     const form = document.getElementById('loginOtpForm');
-    const hint = document.getElementById('loginOtpHint');
+    const backBtn = document.getElementById('loginOtpBack');
+    const resendBtn = document.getElementById('loginOtpResend');
     const errEl = document.getElementById('loginOtpError');
     const codeInput = document.getElementById('loginOtpCode');
-    if (!panel || !form) {
-      reject(new Error('OTP panel missing'));
+    if (!form) {
+      resolve({ cancelled: true });
       return;
     }
 
-    setLoginMainHidden(true);
-    panel.hidden = false;
-    if (errEl) errEl.textContent = '';
-    if (codeInput) {
-      codeInput.value = challenge.devCode || '';
-      codeInput.focus();
-    }
-    const bits = [`Code sent to ${challenge.targetMasked || 'your phone'}`];
-    if (challenge.devCode) bits.push(`OTP ${challenge.devCode}`);
-    if (challenge.starterPin) bits.push(`Partner PIN ${challenge.starterPin}`);
-    if (challenge.smsStatus && challenge.smsStatus !== 'Sent') bits.push(`SMS ${challenge.smsStatus}`);
-    if (hint) hint.textContent = bits.join(' · ');
-    if (challenge.devCode) toast(`OTP ${challenge.devCode}`);
-    if (challenge.starterPin) toast(`Partner PIN ${challenge.starterPin}`);
+    let active = { ...challenge };
+    authUi.otpReturnStep = returnStep;
+    showAuthStep('otp');
+    applyOtpChallengeUi(active);
 
     const cleanup = () => {
       form.onsubmit = null;
-      document.getElementById('loginOtpBack').onclick = null;
-      panel.hidden = true;
-      setLoginMainHidden(false);
+      if (backBtn) backBtn.onclick = null;
+      if (resendBtn) resendBtn.onclick = null;
     };
 
-    document.getElementById('loginOtpBack').onclick = () => {
-      cleanup();
-      reject(new Error('OTP cancelled'));
-    };
+    if (backBtn) {
+      backBtn.onclick = () => {
+        cleanup();
+        showAuthStep(authUi.otpReturnStep || 'sign-in');
+        resolve({ cancelled: true });
+      };
+    }
+
+    if (resendBtn) {
+      resendBtn.onclick = async () => {
+        if (errEl) errEl.textContent = '';
+        try {
+          setBusy(true, 'Resending OTP…');
+          const body = {};
+          if (active.phone || tenDigitPhone(login)) body.phone = active.phone || tenDigitPhone(login);
+          else body.email = active.email || login;
+          const data = await API.post('/auth/resend-login-otp', body);
+          if (data.token && data.user) {
+            API.setSession(data.token, data.user);
+            cleanup();
+            await enterApp();
+            resolve();
+            return;
+          }
+          if (!data.requiresOtp) throw new Error('Could not resend OTP');
+          active = { ...active, ...data };
+          applyOtpChallengeUi(active);
+          toast('OTP resent');
+        } catch (err) {
+          if (errEl) errEl.textContent = err.message;
+          toast(err.message);
+        } finally {
+          setBusy(false);
+        }
+      };
+    }
 
     form.onsubmit = async (e) => {
       e.preventDefault();
@@ -523,15 +949,20 @@ function promptLoginOtp(login, password, challenge) {
       const code = codeInput?.value || new FormData(form).get('code');
       try {
         setBusy(true, 'Verifying OTP…');
-        const payload = { code };
-        // Prefer identifiers returned by login challenge (email login → phone OTP)
-        if (challenge.phone) payload.phone = challenge.phone;
-        else if (challenge.email) payload.email = challenge.email;
+        const payload = {
+          code,
+          expectedRole: authUi.role || portalRoleFromLocation() || undefined
+        };
+        if (active.phone) payload.phone = active.phone;
+        else if (active.email) payload.email = active.email;
         else if (tenDigitPhone(login)) payload.phone = tenDigitPhone(login);
         else payload.email = login;
         const data = await API.post('/auth/verify-login-otp', payload);
+        assertPortalRole(data.user);
         API.setSession(data.token, data.user);
         cleanup();
+        const path = portalPathForRole(data.user.role);
+        if (portalRoleFromLocation() !== data.user.role) history.replaceState({}, '', path);
         await enterApp();
         resolve();
       } catch (err) {
@@ -544,6 +975,8 @@ function promptLoginOtp(login, password, challenge) {
   });
 }
 
+bindPasswordToggles(document.getElementById('loginScreen') || document);
+
 async function handleRegisterResponse(data, loginHint, password) {
   if (data.token && data.user) {
     API.setSession(data.token, data.user);
@@ -551,52 +984,76 @@ async function handleRegisterResponse(data, loginHint, password) {
     return;
   }
   if (data.requiresOtp) {
-    await promptLoginOtp(loginHint, password, data);
+    const returnStep = AUTH_ROLES[authUi.role]?.registerStep || 'sign-in';
+    await promptLoginOtp(loginHint, password, data, returnStep);
     return;
   }
   throw new Error('Registration succeeded but login failed');
 }
 
-document.querySelectorAll('.quick-login').forEach((btn) => {
-  btn.onclick = async () => {
-    const errorEl = document.getElementById('loginError');
-    if (errorEl) errorEl.textContent = '';
-    btn.classList.add('loading');
-    try {
-      await doLogin(btn.dataset.email, btn.dataset.pass || PASSWORD);
-    } catch (err) {
-      showLoginOnly();
-      const msg = err.message || 'Login failed';
-      if (errorEl) errorEl.textContent = msg;
-      else toast(msg);
-      checkDb();
-    } finally {
-      btn.classList.remove('loading');
+document.querySelectorAll('[data-login-role]').forEach((btn) => {
+  btn.onclick = () => {
+    const role = btn.dataset.loginRole;
+    const path = portalPathForRole(role);
+    if (path && path !== '/' && location.pathname.replace(/\/+$/, '') !== path) {
+      location.href = path;
+      return;
     }
+    openSignIn(role);
   };
+});
+
+document.querySelectorAll('[data-auth-back]').forEach((btn) => {
+  btn.onclick = () => {
+    if (btn.dataset.authBack === 'choose-role') {
+      location.href = '/';
+      return;
+    }
+    showAuthStep(btn.dataset.authBack);
+  };
+});
+
+document.getElementById('goRegisterBtn')?.addEventListener('click', () => openRegisterForRole());
+
+document.getElementById('demoLoginBtn')?.addEventListener('click', async (e) => {
+  const btn = e.currentTarget;
+  const errorEl = document.getElementById('loginError');
+  if (errorEl) errorEl.textContent = '';
+  btn.classList.add('loading');
+  try {
+    await doLogin(btn.dataset.email, btn.dataset.pass || PASSWORD);
+  } catch (err) {
+    showLoginOnly();
+    showAuthStep('sign-in');
+    const msg = err.message || 'Login failed';
+    if (errorEl) errorEl.textContent = msg;
+    else toast(msg);
+    checkDb();
+  } finally {
+    btn.classList.remove('loading');
+  }
+});
+
+document.querySelectorAll('[data-auth-method]').forEach((btn) => {
+  btn.onclick = () => setAuthMethod(btn.dataset.authMethod);
 });
 
 document.getElementById('loginForm')?.addEventListener('submit', async (e) => {
   e.preventDefault();
   const errorEl = document.getElementById('loginError');
-  errorEl.textContent = '';
+  if (errorEl) errorEl.textContent = '';
+  const login = document.getElementById('loginEmail')?.value || '';
   try {
-    await doLogin(
-      document.getElementById('loginEmail').value,
-      document.getElementById('loginPassword').value
-    );
+    if (authUi.method === 'otp') {
+      await doLoginWithOtp(login);
+    } else {
+      const password = document.getElementById('loginPassword')?.value || '';
+      if (!password) throw new Error('Enter your password');
+      await doLogin(login, password);
+    }
   } catch (err) {
-    errorEl.textContent = err.message;
+    if (errorEl) errorEl.textContent = err.message;
   }
-});
-
-document.querySelectorAll('[data-reg-tab]').forEach((btn) => {
-  btn.onclick = () => {
-    document.querySelectorAll('[data-reg-tab]').forEach((b) => b.classList.toggle('active', b === btn));
-    const tab = btn.dataset.regTab;
-    document.getElementById('registerCustomerForm').hidden = tab !== 'customer';
-    document.getElementById('registerPartnerForm').hidden = tab !== 'partner';
-  };
 });
 
 bindPhoneInputs(document.getElementById('loginScreen') || document);
@@ -613,6 +1070,7 @@ document.getElementById('registerCustomerForm')?.addEventListener('submit', asyn
   }
   try {
     setBusy(true, 'Creating customer…');
+    authUi.role = 'customer';
     const data = await API.post('/auth/register/customer', {
       name: fd.get('name'),
       phone,
@@ -641,6 +1099,7 @@ document.getElementById('registerPartnerForm')?.addEventListener('submit', async
   }
   try {
     setBusy(true, 'Creating partner…');
+    authUi.role = 'resource';
     const data = await API.post('/auth/register/partner', {
       name: fd.get('name'),
       phone,
@@ -658,10 +1117,22 @@ document.getElementById('registerPartnerForm')?.addEventListener('submit', async
   }
 });
 
+// Dedicated portal links: /owner /manager /partner /customer (+ .html aliases)
+(() => {
+  const portalRole = portalRoleFromLocation();
+  if (portalRole) openSignIn(portalRole);
+  else {
+    applyPortalChrome(null);
+    showAuthStep('choose-role');
+  }
+})();
+
 function logout() {
+  const role = API.user?.role || portalRoleFromLocation();
+  const dest = portalPathForRole(role);
   API.clearSession();
   showLoginOnly();
-  location.href = '/';
+  location.href = dest || '/';
 }
 
   document.getElementById('logoutBtn').onclick = (e) => {
@@ -718,19 +1189,23 @@ async function loadAll() {
     first.push(
       API.get('/people').then((d) => (state.people = d.people)),
       API.get('/clients').then((d) => (state.clients = d.clients)),
+      API.get('/tickets/dispatch').then((d) => (state.dispatch = d)).catch(() => {})
+    );
+  }
+  if (role === 'admin') {
+    first.push(
       API.get('/approvals').then((d) => {
         state.approvals = d.approvals || [];
         state.approvedClaims = d.approvedClaims || [];
-      }),
-      API.get('/tickets/dispatch').then((d) => (state.dispatch = d)).catch(() => {})
+      })
     );
   }
   if (role === 'resource') {
     first.push(
-      API.get('/attendance').then((d) => {
-        state.attendance = d.attendance || [];
-        state.payrollTotal = d.payrollTotal || 0;
-      })
+      loadAttendanceData(),
+      API.get('/people')
+        .then((d) => (state.people = d.people || []))
+        .catch(() => (state.people = []))
     );
   }
   if (role === 'customer') {
@@ -746,7 +1221,10 @@ async function loadAll() {
         .catch(() => {
           state.invoices = [];
           state.receivables = 0;
-        })
+        }),
+      API.get('/complaints')
+        .then((d) => (state.complaints = d.complaints || []))
+        .catch(() => (state.complaints = []))
     );
   }
 
@@ -755,10 +1233,7 @@ async function loadAll() {
   // Wave 2 — heavier lists after UI is usable
   if (role === 'admin' || role === 'manager') {
     const second = [
-      API.get('/attendance').then((d) => {
-        state.attendance = d.attendance;
-        state.payrollTotal = d.payrollTotal;
-      }),
+      loadAttendanceData(),
       API.get('/works')
         .then((d) => (state.works = d.works || []))
         .catch(() => (state.works = state.dashboard?.works || [])),
@@ -774,12 +1249,9 @@ async function loadAll() {
       API.get('/inventory/movements')
         .then((d) => (state.movements = d.movements || []))
         .catch(() => (state.movements = [])),
-      API.get('/feedback')
-        .then((d) => {
-          state.feedback = d.feedback || [];
-          state.feedbackAvg = d.average;
-        })
-        .catch(() => {}),
+      API.get('/complaints')
+        .then((d) => (state.complaints = d.complaints || []))
+        .catch(() => (state.complaints = [])),
       API.get('/assets')
         .then((d) => (state.assets = d.assets || []))
         .catch(() => (state.assets = [])),
@@ -804,6 +1276,9 @@ async function loadAll() {
       API.get('/vendors/reorder-suggestions')
         .then((d) => (state.reorderSuggestions = d.suggestions || []))
         .catch(() => (state.reorderSuggestions = [])),
+      API.get('/account-notes')
+        .then((d) => (state.accountNotes = d.notes || []))
+        .catch(() => (state.accountNotes = [])),
       API.get('/notifications')
         .then((d) => (state.notifications = d.notifications || []))
         .catch(() => (state.notifications = [])),
@@ -816,6 +1291,14 @@ async function loadAll() {
     ];
     if (role === 'admin') {
       second.push(API.get('/banks').then((d) => (state.banks = d.accounts || [])).catch(() => (state.banks = [])));
+      second.push(
+        API.get('/feedback')
+          .then((d) => {
+            state.feedback = d.feedback || [];
+            state.feedbackAvg = d.average;
+          })
+          .catch(() => {})
+      );
     }
     Promise.all(second)
       .then(() => {
@@ -829,17 +1312,26 @@ function setChrome() {
   const user = API.user;
   document.getElementById('whoName').textContent = user.name;
   document.getElementById('whoRole').textContent =
-    user.role === 'admin' ? 'Owner' : user.role === 'manager' ? 'Manager' : user.role === 'resource' ? 'Partner' : 'Customer';
+    user.role === 'admin'
+      ? t('owner', 'Owner')
+      : user.role === 'manager'
+        ? t('manager', 'Manager')
+        : user.role === 'resource'
+          ? t('partner', 'Partner')
+          : t('customer', 'Customer');
   const av = document.getElementById('avatar');
   av.textContent = user.initials || 'DK';
+  const logoutBtn = document.getElementById('logoutBtn');
+  if (logoutBtn) logoutBtn.textContent = t('logOut', 'Log out');
 
+  const navLabel = (label) => (window.DKI18n ? DKI18n.navLabel(label) : label);
   const nav = document.getElementById('sideNav');
   const items = NAV[user.role] || NAV.admin;
   nav.innerHTML = items
     .map(([id, label]) => {
       const active =
         state.view === id || (id === 'quotations' && String(state.view).startsWith('quote'));
-      return `<a href="#${id}" data-view="${id}" class="${active ? 'active' : ''}">${label}</a>`;
+      return `<a href="#${id}" data-view="${id}" class="${active ? 'active' : ''}">${navLabel(label)}</a>`;
     })
     .join('');
   nav.querySelectorAll('[data-view]').forEach((a) => {
@@ -859,18 +1351,19 @@ function setChrome() {
         ? [
             ['home', '🏠', 'Home'],
             ['services', '▦', 'Services'],
-            ['quotations', '₹', 'Quotes'],
-            ['orders', '▤', 'Bookings']
+            ['orders', '▤', 'Bookings'],
+            ['complaints', '!', 'Complaints']
           ]
         : [
             ['home', '▦', 'Jobs'],
+            ['people', '♙', 'KYC'],
             ['orders', '▤', 'Bookings'],
             ['account', '♙', 'Account']
           ];
     tab.innerHTML = tabs
       .map(
         ([id, ico, label]) =>
-          `<button type="button" data-view="${id}" class="${state.view === id ? 'active' : ''}"><span>${ico}</span>${label}</button>`
+          `<button type="button" data-view="${id}" class="${state.view === id ? 'active' : ''}"><span>${ico}</span>${navLabel(label)}</button>`
       )
       .join('');
     tab.querySelectorAll('[data-view]').forEach((b) => {
@@ -879,6 +1372,7 @@ function setChrome() {
   } else {
     tab.hidden = true;
   }
+  applyI18n(document.getElementById('app') || document);
 }
 
 function bookService(service) {
@@ -922,13 +1416,16 @@ function bookService(service) {
 function renderCustomerHome() {
   document.getElementById('eyebrow').textContent = 'Customer app';
   document.getElementById('title').textContent = 'Home';
-  document.getElementById('topCta').innerHTML = '';
+  document.getElementById('topCta').innerHTML = `<button class="btn-secondary" type="button" data-go="complaints">Complaints</button>`;
   const popular = state.services.slice(0, 6);
+  const openComplaints = (state.complaints || []).filter((c) => c.status === 'Open' || c.status === 'In progress').length;
   return `
     <div class="hero-customer">
       <p class="eyebrow" style="color:#fdba74;margin-bottom:10px">DeepKamal</p>
       <h2>Home services for electrical & fire safety</h2>
-      <p>Choose a service, pick a slot, and DeepKamal dispatches a verified partner.</p>
+      <p>Choose a service, pick a slot, and DeepKamal dispatches a verified partner.${
+        openComplaints ? ` You have <strong>${openComplaints}</strong> open complaint(s).` : ''
+      }</p>
     </div>
     <div class="chips">
       <button type="button" class="chip active" data-cat="all">All</button>
@@ -1016,9 +1513,11 @@ function renderOpsHome() {
   document.getElementById('eyebrow').textContent = 'Operations';
   document.getElementById('title').textContent = 'Overview';
   document.getElementById('topCta').innerHTML = `
+    <button class="btn-secondary" type="button" data-go="complaints">${esc(t('complaints', 'Complaints'))}</button>
     <button class="btn-secondary" type="button" id="goDispatch">Dispatch</button>
     <button class="btn-primary" type="button" id="newTicket">+ Ticket</button>`;
   const open = state.tickets.filter((t) => !['Resolved', 'Closed'].includes(t.status));
+  const openComplaints = (state.complaints || []).filter((c) => c.status === 'Open' || c.status === 'In progress');
   const amc = d.amcDue || [];
   const online = `${d.stats.fieldOnline || 0}/${d.stats.fieldTotal || 0}`;
   return `
@@ -1030,8 +1529,9 @@ function renderOpsHome() {
       <div class="live-dot">${esc(online)} partners live</div>
     </div>
     <div class="metrics">
-      <article class="metric"><span>Open tickets</span><strong>${d.stats.openTickets || 0}</strong></article>
-      <article class="metric"><span>Unassigned</span><strong>${d.stats.unassigned || 0}</strong></article>
+      <article class="metric" data-go="tickets"><span>Open tickets</span><strong>${d.stats.openTickets || 0}</strong></article>
+      <article class="metric" data-go="dispatch"><span>Unassigned</span><strong>${d.stats.unassigned || 0}</strong></article>
+      <article class="metric" data-go="complaints"><span>${esc(t('complaints', 'Complaints'))}</span><strong>${openComplaints.length}</strong></article>
       <article class="metric"><span>AMC due</span><strong>${d.stats.amcDue || 0}</strong></article>
       <article class="metric"><span>Low stock</span><strong>${d.stats.lowStock || 0}</strong></article>
       <article class="metric"><span>Claims</span><strong>${d.stats.pendingClaims || 0}</strong></article>
@@ -1049,6 +1549,22 @@ function renderOpsHome() {
               )
               .join('')}</div>`
           : '<div class="empty"><h3>No open tickets</h3><p>Create a ticket or wait for a customer booking.</p></div>'
+      }
+    </div>
+    <div class="panel">
+      <div class="panel-h"><div><h2>${esc(t('complaints', 'Complaints'))}</h2>
+        <p>${openComplaints.length ? `${openComplaints.length} open · update status & notes` : 'Customer-filed issues appear here'}</p></div>
+        <button class="btn-secondary" type="button" data-go="complaints">${esc(t('complaints', 'Complaints'))}</button></div>
+      ${
+        openComplaints.length
+          ? `<div class="list">${openComplaints
+              .slice(0, 6)
+              .map(
+                (c) =>
+                  `<div class="row" data-go="complaints"><div><strong>${esc(c.code)} · ${esc(c.subject)}</strong><small>${esc([c.category, c.customerName, c.priority].filter(Boolean).join(' · '))}</small></div>${badge(c.status)}</div>`
+              )
+              .join('')}</div>`
+          : `<div class="empty"><h3>No open complaints</h3><p>When customers file issues, they show in Complaints for owner/manager action.</p></div>`
       }
     </div>
     ${
@@ -1218,6 +1734,7 @@ function renderTickets() {
         <td class="muted">${esc(t.updated || '—')}</td>
         <td class="job-actions">
           <button class="btn-secondary" type="button" data-ticket-chat="${t.id}">Notes</button>
+          ${API.user.role === 'admin' ? `<button class="btn-secondary" type="button" data-ticket-att="${t.id}">Attendance</button>` : ''}
           ${canAssign ? `<button class="btn-secondary" type="button" data-open-assign="${t.id}">Assign</button>` : ''}
         </td>
       </tr>`;
@@ -1225,33 +1742,116 @@ function renderTickets() {
     .join('')}</tbody></table></div>`;
 }
 
+const TEAM_DEPTS = ['Electrician', 'Helper', 'Fire', 'Office Staff', 'Plumber'];
+
 function renderPeople() {
   document.getElementById('eyebrow').textContent = 'Workforce';
   document.getElementById('title').textContent = 'Team';
   document.getElementById('topCta').innerHTML = '';
-  const rows = state.people.filter((p) => p.role !== 'customer');
+  const isOps = API.user.role === 'admin' || API.user.role === 'manager';
   const isOwner = API.user.role === 'admin';
-  return `<div class="panel table-wrap"><table><thead><tr><th>Name</th><th>Role</th><th>Engagement</th><th>Pay lock</th><th>KYC</th><th>Actions</th></tr></thead><tbody>${rows
-    .map((p) => {
-      const eng = p.engagementType === 'contract' ? 'Contract' : 'Daily wage';
-      return `<tr>
-        <td><strong>${esc(p.name)}</strong><div class="muted">${esc(p.email || '')}</div></td>
-        <td>${esc(p.jobTitle || p.role)}</td>
-        <td>${p.role === 'resource' ? badge(eng) : '—'}</td>
-        <td>${p.role === 'resource' ? badge(p.paymentLocked ? 'Locked' : 'Open') : '—'}</td>
-        <td>${badge(p.kyc?.status || '—')}</td>
-        <td class="job-actions">
-          ${p.role === 'resource' ? `<button class="btn-secondary" type="button" data-reset-pin="${p.id}">Reset PIN</button>` : ''}
-          ${
-            isOwner && p.role === 'resource'
-              ? `<button class="btn-secondary" type="button" data-partner-ops="${p.id}">Ops</button>`
-              : ''
-          }
-        </td>
-      </tr>`;
-    })
-    .join('')}</tbody></table></div>
-    <div class="panel"><p class="muted" style="margin:0">Owner can set contract vs daily wage and lock partner payouts. Claims are once/week with 20% retain.</p></div>`;
+  const rows = (state.people || []).filter((p) => p.role !== 'customer');
+  const partners = rows.filter((p) => p.role === 'resource');
+  const deptBlocks = TEAM_DEPTS.map((dept) => {
+    const list = partners.filter((p) => String(p.department || p.team || '') === dept);
+    return `<div class="panel table-wrap">
+      <div class="panel-h"><div><h2>${esc(dept)}</h2><p>${list.length} partner${list.length === 1 ? '' : 's'} · KYC &amp; salary</p></div></div>
+      ${
+        list.length
+          ? `<table><thead><tr><th>Name</th><th>Daily wage</th><th>TA / day</th><th>KYC</th><th>Actions</th></tr></thead><tbody>${list
+              .map(
+                (p) => `<tr>
+            <td><strong>${esc(p.name)}</strong><div class="muted">${esc(p.phone || p.email || '')}</div></td>
+            <td>${
+              isOps
+                ? `<input class="qty" data-salary-id="${p.id}" type="number" min="0" step="1" value="${Number(p.dailyWage) || 0}" />`
+                : money(p.dailyWage)
+            }</td>
+            <td>${
+              isOps
+                ? `<input class="qty" data-ta-id="${p.id}" type="number" min="0" step="1" value="${Number(p.taRate) || 0}" />`
+                : money(p.taRate)
+            }</td>
+            <td>${badge(p.kyc?.status || '—')}</td>
+            <td class="job-actions">
+              ${isOps ? `<button class="btn-primary" type="button" data-save-pay="${p.id}">Save pay</button>` : ''}
+              <button class="btn-secondary" type="button" data-kyc-docs="${p.id}">KYC / docs</button>
+              ${isOps ? `<select data-dept-id="${p.id}">${TEAM_DEPTS.map((d) => `<option value="${d}" ${String(p.department || p.team) === d ? 'selected' : ''}>${d}</option>`).join('')}</select>` : ''}
+              ${p.role === 'resource' && isOps ? `<button class="btn-secondary" type="button" data-reset-pin="${p.id}">Reset PIN</button>` : ''}
+              ${isOwner ? `<button class="btn-secondary" type="button" data-partner-ops="${p.id}">Ops</button>` : ''}
+            </td>
+          </tr>`
+              )
+              .join('')}</tbody></table>`
+          : `<div class="empty" style="padding:12px"><h3>None in ${esc(dept)}</h3><p>Assign department from another group or Ops.</p></div>`
+      }
+    </div>`;
+  }).join('');
+  const ungrouped = partners.filter((p) => !TEAM_DEPTS.includes(String(p.department || p.team || '')));
+  const staff = rows.filter((p) => p.role !== 'resource' && !(isOwner && p.role === 'manager'));
+  const managers = rows.filter((p) => p.role === 'manager');
+  const managerPanel =
+    isOwner
+      ? `<div class="panel table-wrap">
+      <div class="panel-h"><div><h2>Managers</h2><p>Add, edit phone / password, or change a partner into a manager</p></div>
+        <button class="btn-primary" type="button" id="addManagerBtn">+ Manager</button></div>
+      ${
+        managers.length
+          ? `<table><thead><tr><th>Name</th><th>Phone</th><th></th></tr></thead><tbody>${managers
+              .map(
+                (p) => `<tr>
+            <td><strong>${esc(p.name)}</strong><div class="muted">${esc(p.email || '')}</div></td>
+            <td>${esc(p.phone || '—')}</td>
+            <td class="job-actions">
+              <button class="btn-secondary" type="button" data-edit-manager="${p.id}">Edit</button>
+              <button class="btn-secondary" type="button" data-demote-manager="${p.id}">Make partner</button>
+            </td>
+          </tr>`
+              )
+              .join('')}</tbody></table>`
+          : `<div class="empty" style="padding:12px"><h3>No managers yet</h3><p>Add a manager with mobile + password for /manager login.</p></div>`
+      }
+      ${
+        partners.length
+          ? `<p class="muted" style="padding:8px 12px 0">Promote a partner:
+            <select id="promoteManagerSel"><option value="">Select partner…</option>${partners
+              .map((p) => `<option value="${p.id}">${esc(p.name)} · ${esc(p.phone || p.email || '')}</option>`)
+              .join('')}</select>
+            <button class="btn-secondary" type="button" id="promoteManagerBtn">Make manager</button></p>`
+          : ''
+      }
+    </div>`
+      : '';
+  return `
+    ${managerPanel}
+    ${deptBlocks}
+    ${
+      ungrouped.length
+        ? `<div class="panel table-wrap"><div class="panel-h"><div><h2>Unassigned department</h2><p>Set Electrician / Helper / Fire / Office Staff / Plumber</p></div></div>
+        <table><thead><tr><th>Name</th><th>Wage</th><th>TA</th><th>KYC</th><th></th></tr></thead><tbody>${ungrouped
+          .map(
+            (p) => `<tr>
+          <td><strong>${esc(p.name)}</strong></td>
+          <td>${isOps ? `<input class="qty" data-salary-id="${p.id}" type="number" min="0" value="${Number(p.dailyWage) || 0}" />` : money(p.dailyWage)}</td>
+          <td>${isOps ? `<input class="qty" data-ta-id="${p.id}" type="number" min="0" value="${Number(p.taRate) || 0}" />` : money(p.taRate)}</td>
+          <td>${badge(p.kyc?.status || '—')}</td>
+          <td class="job-actions">
+            ${isOps ? `<button class="btn-primary" type="button" data-save-pay="${p.id}">Save pay</button>` : ''}
+            <button class="btn-secondary" type="button" data-kyc-docs="${p.id}">KYC / docs</button>
+            ${isOps ? `<select data-dept-id="${p.id}"><option value="">Department</option>${TEAM_DEPTS.map((d) => `<option value="${d}">${d}</option>`).join('')}</select>` : ''}
+          </td>
+        </tr>`
+          )
+          .join('')}</tbody></table></div>`
+        : ''
+    }
+    ${
+      staff.length && isOps
+        ? `<div class="panel"><div class="panel-h"><div><h2>Office / admin</h2></div></div>
+        <div class="list">${staff.map((p) => `<div class="row"><div><strong>${esc(p.name)}</strong><small>${esc(p.role)} · ${esc(p.jobTitle || '')}</small></div>${badge(p.kyc?.status || '—')}</div>`).join('')}</div></div>`
+        : ''
+    }
+    <div class="panel"><p class="muted" style="margin:0">Daily wage × hajari units + travelling allowance once per present day (not per hajari). KYC uploads: Aadhaar, PAN, photo, bank.</p></div>`;
 }
 
 function renderCharts() {
@@ -1304,66 +1904,176 @@ function renderCharts() {
 function renderClients() {
   document.getElementById('eyebrow').textContent = 'Accounts';
   document.getElementById('title').textContent = 'Clients';
-  document.getElementById('topCta').innerHTML = `<button class="btn-primary" type="button" id="addClient">+ Client</button>`;
-  if (!state.clients.length) return `<div class="panel empty"><h3>No clients yet</h3><p>Add one with GSTIN, contact and site address for quotations.</p></div>`;
-  return `<div class="service-grid">${state.clients
-    .map(
-      (c) =>
-        `<article class="service-card">
+  document.getElementById('topCta').innerHTML = `
+    <button class="btn-secondary" type="button" id="exportClients">Export Excel</button>
+    <button class="btn-secondary" type="button" id="importClientsBtn">Import Excel</button>
+    <button class="btn-primary" type="button" id="addClient">+ Client</button>`;
+  const q = String(state.clientListQuery || '').trim().toLowerCase();
+  const list = (state.clients || []).filter((c) => {
+    if (!q) return true;
+    return [c.name, c.phone, c.email, c.gstin, c.location, c.address, c.contactPerson]
+      .some((v) => String(v || '').toLowerCase().includes(q));
+  });
+  return `
+    <div class="panel">
+      <div class="panel-h"><div><h2>Find a client</h2><p>${list.length} of ${state.clients.length} · import Excel to auto-fill tickets &amp; quotes</p></div></div>
+      <input class="search" id="clientListSearch" type="search" placeholder="Search name / phone / GSTIN / city…" value="${esc(state.clientListQuery || '')}" />
+      <input type="file" id="clientImportFile" accept=".csv,.xls,.xlsx,.txt" hidden />
+    </div>
+    ${
+      !state.clients.length
+        ? `<div class="panel empty"><h3>No clients yet</h3><p>Add one, or import an Excel/CSV of name, phone, GSTIN, city, address.</p></div>`
+        : !list.length
+          ? `<div class="panel empty"><h3>No match</h3><p>Try another search, or add a client.</p></div>`
+          : `<div class="service-grid">${list
+              .map(
+                (c) =>
+                  `<article class="service-card">
           <h3>${esc(c.name)}</h3>
           <p>⌖ ${esc(c.address || c.location || '—')}</p>
           <p class="muted">${esc(c.contactPerson || '—')} · ${esc(c.phone || '—')}</p>
           <p class="muted">GSTIN ${esc(c.gstin || '—')}</p>
           <footer>
-            <span>${c.sitesCount || c.sites?.length || 0} sites · ${c.openTickets || 0} open · ${c.quoteCount || 0} quotes</span>
+            <span>${c.sitesCount || c.sites?.length || 0} sites · ${c.openTickets || 0} open · ${c.quoteCount || 0} quotes · ${c.photoCount || 0} photos</span>
             ${badge(c.amcStatus)}
           </footer>
+          <div class="client-card-actions">
+            <button type="button" class="btn-primary" data-client-gallery="${c.id}">Work gallery</button>
+            <button type="button" class="btn-secondary" data-client-copy="${c.id}">Copy</button>
+            <button type="button" class="btn-secondary" data-client-share="${c.id}">Share</button>
+            ${API.user.role === 'admin' ? `<button type="button" class="btn-secondary" data-client-att="${c.id}">Attendance</button>` : ''}
+          </div>
         </article>`
-    )
-    .join('')}</div>`;
+              )
+              .join('')}</div>`
+    }`;
+}
+
+const QUOTE_UNITS = ['Pcs', 'Mtr', 'Ltr', 'Kg', 'Dozen', 'Nos', 'Coil', 'Box', 'Set', 'Pair', 'Pkt', 'Roll', 'Tin'];
+
+function lineGross(l) {
+  return Math.round(Number(l.qty || 0) * Number(l.rate || 0) * 100) / 100;
+}
+
+function lineDiscPct(l) {
+  const n = Number(l.discountPct);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.min(100, n);
+}
+
+function lineDiscountAmount(l) {
+  return Math.round(((lineGross(l) * lineDiscPct(l)) / 100) * 100) / 100;
 }
 
 function lineAmount(l) {
-  return Math.round(Number(l.qty) * Number(l.rate) * 100) / 100;
+  return Math.round((lineGross(l) - lineDiscountAmount(l)) * 100) / 100;
+}
+
+function unitOptions(selected) {
+  const cur = selected || 'Nos';
+  const all = QUOTE_UNITS.includes(cur) ? QUOTE_UNITS : [cur, ...QUOTE_UNITS];
+  return all.map((u) => `<option value="${esc(u)}" ${u === cur ? 'selected' : ''}>${esc(u)}</option>`).join('');
+}
+
+function lineGstPct(l) {
+  const n = Number(l.gstPct);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.min(100, n);
 }
 
 function lineTax(l) {
   const amt = lineAmount(l);
-  const gst = Number(l.gstPct || 18);
-  if (state.quoteMeta.gstMode === 'inclusive') return Math.round(((amt * gst) / (100 + gst)) * 100) / 100;
+  const gst = lineGstPct(l);
+  if (state.quoteMeta.gstMode === 'inclusive') {
+    return Math.round(((amt * gst) / (100 + gst)) * 100) / 100;
+  }
   return Math.round(((amt * gst) / 100) * 100) / 100;
 }
 
+/** Line total payable: exclusive = amount+tax, inclusive = amount (tax already inside). */
+function lineTotal(l) {
+  const amt = lineAmount(l);
+  if (state.quoteMeta.gstMode === 'inclusive') return amt;
+  return Math.round((amt + lineTax(l)) * 100) / 100;
+}
+
+function roomAmount(r) {
+  return Math.round((Number(r.pointCount) || 0) * (Number(r.ratePerPoint) || 0) * 100) / 100;
+}
+
+function quoteWorkingLines() {
+  if (state.quoteMeta.pricingMode === 'point_wise') {
+    const gst = Number(state.quoteMeta.defaultGstPct != null ? state.quoteMeta.defaultGstPct : 18);
+    return (state.quoteRooms || []).map((r) => ({
+      description: `${r.roomName || 'Room'} — ${r.pointType || 'Electrical point'}`,
+      qty: Number(r.pointCount) || 0,
+      rate: Number(r.ratePerPoint) || 0,
+      gstPct: gst,
+      unit: 'Pts'
+    }));
+  }
+  return state.quoteLines;
+}
+
 function quoteMath() {
-  const taxable = state.quoteLines.reduce((s, l) => s + lineAmount(l), 0);
+  const lines = quoteWorkingLines();
+  const gross = lines.reduce((s, l) => s + lineGross(l), 0);
+  const lineDiscTotal = lines.reduce((s, l) => s + lineDiscountAmount(l), 0);
+  const taxable = lines.reduce((s, l) => s + lineAmount(l), 0);
   const discountPct = Number(state.quoteMeta.discountPct) || 0;
   const discountAmount = Math.round(((taxable * discountPct) / 100) * 100) / 100;
+  const totalDiscount = Math.round((lineDiscTotal + discountAmount) * 100) / 100;
+  const avgDiscountPct = gross > 0 ? Math.round((totalDiscount / gross) * 10000) / 100 : 0;
   const after = Math.max(0, taxable - discountAmount);
   const taxAmount =
     state.quoteMeta.gstMode === 'inclusive'
-      ? state.quoteLines.reduce((s, l) => s + lineTax(l), 0)
-      : state.quoteLines.reduce((s, l) => {
+      ? lines.reduce((s, l) => s + lineTax(l), 0)
+      : lines.reduce((s, l) => {
           const share = taxable ? lineAmount(l) / taxable : 0;
           const lineAfter = lineAmount(l) - discountAmount * share;
-          return s + (lineAfter * Number(l.gstPct || 18)) / 100;
+          return s + (lineAfter * lineGstPct(l)) / 100;
         }, 0);
   const grand =
     state.quoteMeta.gstMode === 'inclusive' ? after : Math.round((after + taxAmount) * 100) / 100;
-  const advance = Math.round(grand * (Number(state.quoteMeta.firstPaymentPct) || 0) * 0.01 * 100) / 100;
+  const mode = state.quoteMeta.advanceMode || 'percent';
+  let advance = 0;
+  let advanceLabel = 'Advance';
+  if (mode === 'full') {
+    advance = grand;
+    advanceLabel = 'Advance (full amount)';
+  } else if (mode === 'amount') {
+    const raw = Number(state.quoteMeta.firstPaymentAmount);
+    advance = Math.round(Math.min(grand, Math.max(0, Number.isFinite(raw) ? raw : 0)) * 100) / 100;
+    const pctOfGrand = grand > 0 ? Math.round((advance / grand) * 10000) / 100 : 0;
+    advanceLabel = `Advance (₹ fixed · ${pctOfGrand}%)`;
+  } else {
+    const pct = Number(state.quoteMeta.firstPaymentPct);
+    const safePct = Number.isFinite(pct) ? Math.min(100, Math.max(0, pct)) : 0;
+    advance = Math.round(grand * safePct * 0.01 * 100) / 100;
+    advanceLabel = `Advance (${safePct}%)`;
+  }
   return {
     taxable: Math.round(taxable * 100) / 100,
+    gross: Math.round(gross * 100) / 100,
+    lineDiscTotal: Math.round(lineDiscTotal * 100) / 100,
     discountAmount,
+    totalDiscount,
+    avgDiscountPct,
     taxAmount: Math.round(taxAmount * 100) / 100,
     cgst: Math.round((taxAmount / 2) * 100) / 100,
     sgst: Math.round((taxAmount / 2) * 100) / 100,
     grand,
     advance,
+    advanceLabel,
+    advanceMode: mode,
     balance: Math.round((grand - advance) * 100) / 100
   };
 }
 
-function filteredMaterials() {
-  const q = state.materialQuery.trim().toLowerCase();
+function filteredMaterials(queryOverride) {
+  const q = String(queryOverride != null ? queryOverride : state.materialQuery)
+    .trim()
+    .toLowerCase();
   return state.materials.filter((m) => {
     if (state.materialCategory !== 'all' && m.category !== state.materialCategory) return false;
     if (state.materialColor !== 'all' && m.colorName !== state.materialColor) return false;
@@ -1377,6 +2087,61 @@ function filteredMaterials() {
       (m.barcode || '').toLowerCase().includes(q)
     );
   });
+}
+
+function boqSearchHits() {
+  const q = String(state.quoteLineSearch || '').trim();
+  if (q.length < 1) return [];
+  return filteredMaterials(q).slice(0, 8);
+}
+
+function boqHitsHtml() {
+  const hits = boqSearchHits();
+  const q = String(state.quoteLineSearch || '').trim();
+  if (!q) return '';
+  if (hits.length) {
+    const idx = Math.max(0, Math.min(state.quoteHitIndex || 0, hits.length - 1));
+    return `<div class="boq-search-hits">${hits
+      .map(
+        (item, i) => `<button type="button" class="mat-item ${i === idx ? 'hit-on' : ''}" data-boq-add-mat="${item.id}">
+                  <div class="mat-item-main">${colorSwatch(item)}<div><strong>${esc(item.name)}</strong>
+                  <small>${esc(item.sku)} · ${esc(item.unit)}${item.colorName ? ' · ' + esc(item.colorName) : ''}</small></div></div>
+                  <span>${money(item.rate)}<small>/${esc(item.unit)}</small></span>
+                </button>`
+      )
+      .join('')}</div>
+      <p class="muted" style="margin:6px 0 0">Enter adds highlighted item · Esc clears search</p>`;
+  }
+  return `<p class="muted" style="margin:6px 0 8px">No catalog match for “${esc(q)}”.</p>
+    <button type="button" class="btn-primary" id="boqAddNewProduct">+ Add “${esc(q)}” as new product</button>`;
+}
+
+function addMaterialToQuote(mat) {
+  if (!mat) return;
+  const existing = state.quoteLines.find((l) => l.materialId === mat.id);
+  if (existing) existing.qty = Number(existing.qty) + 1;
+  else {
+    state.quoteLines.push({
+      materialId: mat.id,
+      sku: mat.sku,
+      category: mat.category,
+      description: mat.name,
+      specs: [mat.colorName, mat.barcode, mat.description].filter(Boolean).join(' · '),
+      unit: mat.unit,
+      qty: 1,
+      rate: mat.rate,
+      gstPct:
+        mat.gstPct != null
+          ? Number(mat.gstPct)
+          : Number(state.quoteMeta.defaultGstPct != null ? state.quoteMeta.defaultGstPct : 18),
+      hsn: '',
+      discountPct: 0,
+      colorName: mat.colorName,
+      barcode: mat.barcode
+    });
+  }
+  state.quoteLineSearch = '';
+  toast(`Added ${mat.name}`);
 }
 
 function colorSwatch(m) {
@@ -1419,45 +2184,76 @@ function renderQuotations() {
   if (state.view === 'quote-detail') {
     document.getElementById('title').textContent = 'Quotation detail';
     const isCustomer = API.user.role === 'customer';
+    const canUpload = API.user.role === 'admin' || API.user.role === 'manager';
     document.getElementById('topCta').innerHTML = `
       <button class="btn-secondary" type="button" id="cancelQuote">Back</button>
+      ${canUpload ? `<button class="btn-primary" type="button" id="uploadQuoteFileBtn">Upload file</button>` : ''}
       <button class="btn-secondary" type="button" id="printQuote">Print</button>
       ${!isCustomer ? `<button class="btn-secondary" type="button" id="payQuote">Record payment</button>` : `<button class="btn-primary" type="button" id="payQuote">Pay advance</button>`}
       <button class="btn-secondary" type="button" id="razorPay">Razorpay / UPI</button>
-      ${!isCustomer ? `<button class="btn-secondary" type="button" id="printGstQuote">PDF / WhatsApp</button>` : ''}
+      <button class="btn-secondary" type="button" id="printGstQuote">Share link / PDF</button>
       ${!isCustomer ? `<button class="btn-secondary" type="button" id="makeInvoice">Make invoice</button>` : ''}
-      ${!isCustomer ? `<button class="btn-primary" type="button" id="convertQuote">Convert to job</button>` : ''}`;
+      ${!isCustomer ? `<button class="btn-primary" type="button" id="makeRaInvoice">RA / milestone bill</button>` : ''}
+      ${!isCustomer ? `<button class="btn-secondary" type="button" id="convertQuote">Convert to job</button>` : ''}`;
     return renderQuoteDetail();
   }
   document.getElementById('title').textContent = 'Quotations';
   document.getElementById('topCta').innerHTML = `<button class="btn-primary" type="button" id="newQuote">+ Detailed quotation</button>`;
   const mats = state.materials.length;
+  const isOps = API.user.role === 'admin' || API.user.role === 'manager';
+  const filt = state.quoteFilter || 'all';
+  const filteredQuotes = state.quotations.filter((q) => {
+    if (filt === 'approved') return q.status === 'Approved';
+    if (filt === 'rejected') return q.status === 'Rejected';
+    if (filt === 'revision') return q.status === 'Revision';
+    if (filt === 'pending') return q.status === 'Sent' || q.status === 'Draft' || q.status === 'Revision';
+    return true;
+  });
   return `
+    ${
+      isOps
+        ? `<div class="panel" style="margin-bottom:12px"><div class="panel-h"><div><h2>File uploads</h2>
+            <p>Open a quote → <strong>Upload file</strong> for PDF revisions or AutoCAD DWG/DXF drawings to cost from.</p></div></div></div>`
+        : ''
+    }
     <div class="metrics">
       <article class="metric"><span>Quotations</span><strong>${state.quotations.length}</strong></article>
-      <article class="metric"><span>Materials</span><strong>${mats}</strong></article>
-      <article class="metric"><span>Sent</span><strong>${state.quotations.filter((q) => q.status === 'Sent').length}</strong></article>
+      <article class="metric"><span>Pending</span><strong>${state.quotations.filter((q) => q.status === 'Sent' || q.status === 'Draft' || q.status === 'Revision').length}</strong></article>
       <article class="metric"><span>Approved</span><strong>${state.quotations.filter((q) => q.status === 'Approved').length}</strong></article>
+      <article class="metric"><span>Not approved</span><strong>${state.quotations.filter((q) => q.status === 'Rejected').length}</strong></article>
     </div>
     <div class="panel">
-      <div class="panel-h"><div><h2>Commercial quotations</h2><p>Full BOQ with GST, payment terms, validity and exclusions</p></div></div>
+      <div class="panel-h"><div><h2>Commercial quotations</h2><p>Approve / reject / request revision (client or owner) · share PDF on WhatsApp</p></div></div>
+      <div class="chips" style="margin-bottom:12px">
+        <button type="button" class="chip ${filt === 'all' ? 'active' : ''}" data-qfilter="all">All</button>
+        <button type="button" class="chip ${filt === 'pending' ? 'active' : ''}" data-qfilter="pending">Pending</button>
+        <button type="button" class="chip ${filt === 'approved' ? 'active' : ''}" data-qfilter="approved">Approved</button>
+        <button type="button" class="chip ${filt === 'rejected' ? 'active' : ''}" data-qfilter="rejected">Not approved</button>
+        <button type="button" class="chip ${filt === 'revision' ? 'active' : ''}" data-qfilter="revision">Revision</button>
+      </div>
       ${
-        state.quotations.length
-          ? `<div class="table-wrap"><table><thead><tr><th>Quote</th><th>Client / scope</th><th>Validity</th><th>Lines</th><th>Total</th><th>Status</th></tr></thead><tbody>
-          ${state.quotations
+        filteredQuotes.length
+          ? `<div class="table-wrap"><table><thead><tr><th>Quote</th><th>Client / scope</th><th>Type</th><th>Rev</th><th>Total</th><th>Status</th><th></th></tr></thead><tbody>
+          ${filteredQuotes
             .map(
               (q) => `<tr class="quote-row" data-open-quote="${q.id}">
-              <td><strong>${esc(q.code)}</strong><div class="muted">Rev ${q.revision || 1}</div></td>
+              <td><strong>${esc(q.code)}</strong><div class="muted">${esc(q.validUntil || '')}</div></td>
               <td><strong>${esc(q.clientName || q.client)}</strong><div class="muted">${esc(q.title || q.scope)}</div></td>
-              <td>${esc(q.validUntil || '—')}</td>
-              <td>${q.itemCount || 0}</td>
+              <td>${badge(pricingModeLabel(q.pricingMode))}</td>
+              <td>R${q.revision || 1}</td>
               <td><strong>${money(q.amount)}</strong></td>
               <td>${badge(q.status)}</td>
+              <td class="job-actions" onclick="event.stopPropagation()">
+                ${q.status !== 'Approved' ? `<button type="button" class="btn-primary" data-quote-act="Approved" data-qid="${q.id}">Approve</button>` : ''}
+                ${q.status !== 'Rejected' ? `<button type="button" class="btn-secondary" data-quote-act="Rejected" data-qid="${q.id}">Not approve</button>` : ''}
+                <button type="button" class="btn-secondary" data-quote-rev="${q.id}">Revision</button>
+                <button type="button" class="btn-secondary" data-quote-share="${q.id}">Share</button>
+              </td>
             </tr>`
             )
             .join('')}
           </tbody></table></div>`
-          : '<div class="empty"><h3>No quotations yet</h3><p>Create a detailed material + labour quotation with GST and commercial terms.</p></div>'
+          : '<div class="empty"><h3>No quotations in this filter</h3><p>Create a quote or pick another status.</p></div>'
       }
     </div>
     <div class="panel">
@@ -1496,62 +2292,216 @@ function renderQuotations() {
 function renderQuoteBuilder() {
   const m = state.quoteMeta;
   const lines = state.quoteLines;
-  const mats = filteredMaterials();
+  const rooms = state.quoteRooms || [];
   const calc = quoteMath();
-  return `
-    <div class="quote-layout detailed">
-      <section class="panel quote-catalog">
-        <div class="panel-h"><div><h2>Materials catalog</h2><p>Tap to add wires, pipes, fittings, fire & labour</p></div></div>
-        <input class="search" id="matSearch" type="search" placeholder="Search SKU / wire / pipe / MCB / hydrant…" value="${esc(state.materialQuery)}" />
-        <div class="chips">
-          <button type="button" class="chip ${state.materialCategory === 'all' ? 'active' : ''}" data-mat-cat="all">All</button>
-          ${state.materialCategories
+  const mode = m.pricingMode || 'with_material';
+  const modeHint =
+    mode === 'point_wise'
+      ? 'Room × points × rate per point'
+      : mode === 'without_material'
+        ? 'Labour / installation only — search & add lines one by one'
+        : 'With material — search catalog inside BOQ and add items one by one';
+
+  const totalsHtml = `
+    <div class="totals-box">
+      <div><span>Gross (qty × rate)</span><strong>${money(calc.gross)}</strong></div>
+      <div><span>Line discounts</span><strong>− ${money(calc.lineDiscTotal)}</strong></div>
+      <div><span>Taxable value</span><strong>${money(calc.taxable)}</strong></div>
+      <div><span>Header discount (${m.discountPct || 0}%)</span><strong>− ${money(calc.discountAmount)}</strong></div>
+      <div><span>Average discount</span><strong>${calc.avgDiscountPct || 0}%</strong></div>
+      <div><span>GST total</span><strong>${money(calc.taxAmount)}</strong></div>
+      <div><span>CGST</span><strong>${money(calc.cgst)}</strong></div>
+      <div><span>SGST</span><strong>${money(calc.sgst)}</strong></div>
+      <div class="grand"><span>Grand total</span><strong>${money(calc.grand)}</strong></div>
+      <div><span>${esc(calc.advanceLabel || 'Advance')}</span><strong>${money(calc.advance)}</strong></div>
+      <div><span>Balance</span><strong>${money(calc.balance)}</strong></div>
+    </div>`;
+
+  const roomsBlock =
+    mode === 'point_wise'
+      ? `<div class="panel-h" style="margin-top:18px"><div><h2>Point-wise rooms</h2>
+          <p>${rooms.length} room${rooms.length === 1 ? '' : 's'} · e.g. Living room · 10 electrical points × rate</p></div>
+          <button type="button" class="btn-secondary" id="addQuoteRoom">+ Add room</button></div>
+        <div class="table-wrap"><table class="boq"><thead>
+          <tr><th>#</th><th>Room</th><th>Point type</th><th>Points</th><th>Rate / point</th><th>Amount</th><th>Notes</th><th></th></tr>
+        </thead><tbody>
+          ${
+            rooms.length
+              ? rooms
+                  .map(
+                    (r, i) => `<tr>
+              <td>${i + 1}</td>
+              <td><input data-room-name="${i}" value="${esc(r.roomName || '')}" placeholder="Living room" /></td>
+              <td><input data-room-type="${i}" value="${esc(r.pointType || 'Electrical point')}" placeholder="Electrical point" /></td>
+              <td><input class="qty" data-room-count="${i}" type="number" min="1" step="1" value="${r.pointCount || 0}" /></td>
+              <td><input class="qty" data-room-rate="${i}" type="number" min="0" step="0.01" value="${r.ratePerPoint || 0}" /></td>
+              <td class="num"><strong>${money(roomAmount(r))}</strong></td>
+              <td><input data-room-notes="${i}" value="${esc(r.notes || '')}" placeholder="Optional" /></td>
+              <td><button type="button" class="icon-btn" data-room-del="${i}">×</button></td>
+            </tr>`
+                  )
+                  .join('')
+              : `<tr><td colspan="8"><div class="empty" style="padding:12px"><h3>No rooms yet</h3><p>Add a room and enter how many points it has.</p></div></td></tr>`
+          }
+        </tbody></table></div>
+        ${totalsHtml}`
+      : '';
+
+  const boqBlock =
+    mode !== 'point_wise'
+      ? `<div class="panel-h" style="margin-top:18px"><div><h2>Bill of quantities</h2>
+          <p>${lines.length} lines · ${esc(modeHint)}</p></div>
+          <button type="button" class="btn-secondary" id="addBlankBoqLine">+ Blank labour line</button></div>
+        <div class="boq-inline-search">
+          <label>Search &amp; add material / labour (one after another)
+            <input class="search" id="boqLineSearch" type="search" autocomplete="off"
+              placeholder="${mode === 'without_material' ? 'Search labour / installation items…' : 'Type SKU / wire / pipe / MCB… then pick'}"
+              value="${esc(state.quoteLineSearch || '')}" />
+          </label>
+          <div id="boqHitsBox">${boqHitsHtml()}</div>
+        </div>
+        ${
+          true
+            ? `<div class="table-wrap"><table class="boq"><thead><tr><th>#</th><th>Description</th><th>HSN</th><th>Qty</th><th>Unit</th><th>Rate</th><th>Disc%</th><th>GST%</th><th>Tax ₹</th><th>Amount</th><th>Line total</th><th></th></tr></thead><tbody>
+            ${
+              lines.length
+                ? ''
+                : `<tr class="boq-blank"><td>1</td><td class="muted">Pick a product from the left…</td><td></td><td></td><td></td><td></td><td></td><td></td><td class="num">${money(0)}</td><td class="num">${money(0)}</td><td><strong>${money(0)}</strong></td><td></td></tr>`
+            }
+            ${lines
+              .map(
+                (l, i) => `<tr>
+                <td>${i + 1}</td>
+                <td>${
+                  l.materialId
+                    ? `${colorSwatch(l)}<strong>${esc(l.description)}</strong><div class="muted">${esc(l.sku || '')}${l.barcode ? ' · ' + esc(l.barcode) : ''}${l.colorName ? ' · ' + esc(l.colorName) : ''}</div>`
+                    : `<input data-line-desc="${i}" value="${esc(l.description || '')}" placeholder="Labour / custom description" style="width:100%" />`
+                }</td>
+                <td><input class="tiny" data-line-hsn="${i}" value="${esc(l.hsn || '')}" /></td>
+                <td><input class="qty" data-line-qty="${i}" type="number" min="0.01" step="0.01" value="${l.qty}" /></td>
+                <td>${
+                  l.materialId
+                    ? `<span class="muted">${esc(l.unit || 'Nos')}</span>`
+                    : `<select class="tiny" data-line-unit="${i}">${unitOptions(l.unit || 'Nos')}</select>`
+                }</td>
+                <td><input class="qty" data-line-rate="${i}" type="number" min="0" step="0.01" value="${l.rate}" /></td>
+                <td><input class="qty" data-line-disc="${i}" type="number" min="0" max="100" step="0.1" value="${lineDiscPct(l)}" title="Line discount %" /></td>
+                <td><select class="qty gst-pct-input" data-line-gst="${i}" title="GST %">
+                  <option value="0" ${lineGstPct(l) === 0 ? 'selected' : ''}>0</option>
+                  <option value="18" ${lineGstPct(l) !== 0 ? 'selected' : ''}>18</option>
+                </select></td>
+                <td class="num">${money(lineTax(l))}</td>
+                <td class="num">${money(lineAmount(l))}</td>
+                <td><strong>${money(lineTotal(l))}</strong></td>
+                <td><button type="button" class="icon-btn" data-line-del="${i}">×</button></td>
+              </tr>`
+              )
+              .join('')}
+            </tbody></table></div>
+            ${totalsHtml}`
+            : ''
+        }`
+      : '';
+
+  const catQ = String(state.quoteCatQuery || '').trim().toLowerCase();
+  const catActive = state.quoteCatFilter || 'all';
+  const catItems = state.materials.filter((x) => {
+    if (catActive !== 'all' && x.category !== catActive) return false;
+    if (!catQ) return true;
+    return (
+      String(x.name || '').toLowerCase().includes(catQ) ||
+      String(x.sku || '').toLowerCase().includes(catQ) ||
+      String(x.category || '').toLowerCase().includes(catQ) ||
+      String(x.colorName || '').toLowerCase().includes(catQ) ||
+      String(x.barcode || '').toLowerCase().includes(catQ)
+    );
+  });
+  const catalogPanel =
+    mode !== 'point_wise'
+      ? `<aside class="panel quote-catalog">
+        <div class="panel-h"><div><h2>Products</h2><p>${catItems.length} items · tap to add to BOQ</p></div></div>
+        <input class="search" id="quoteCatSearch" type="search" autocomplete="off" placeholder="Search product / SKU…" value="${esc(state.quoteCatQuery || '')}" />
+        <div class="chips" style="margin-top:8px">
+          <button type="button" class="chip ${catActive === 'all' ? 'active' : ''}" data-qcat="all">All</button>
+          ${(state.materialCategories || [])
             .map(
               (c) =>
-                `<button type="button" class="chip ${state.materialCategory === c.name ? 'active' : ''}" data-mat-cat="${esc(c.name)}">${esc(c.name)}</button>`
+                `<button type="button" class="chip ${catActive === c.name ? 'active' : ''}" data-qcat="${esc(c.name)}">${esc(c.name)} <em>${c.count}</em></button>`
             )
             .join('')}
         </div>
-        <div class="chips color-chips">
-          <button type="button" class="chip ${state.materialColor === 'all' ? 'active' : ''}" data-mat-color="all">All colours</button>
-          ${state.materialColors
-            .slice(0, 12)
-            .map(
-              (c) =>
-                `<button type="button" class="chip ${state.materialColor === c.name ? 'active' : ''}" data-mat-color="${esc(c.name)}">${colorSwatch({ colorName: c.name, colorHex: c.hex })} ${esc(c.name)}</button>`
-            )
-            .join('')}
-        </div>
-        <div class="mat-list">${mats
-          .slice(0, 120)
-          .map(
-            (item) => `<button type="button" class="mat-item" data-add-mat="${item.id}">
-              <div class="mat-item-main">${colorSwatch(item)}<div><strong>${esc(item.name)}</strong><small>${esc(item.sku)}${item.colorName ? ' · ' + esc(item.colorName) : ''} · ${esc(item.barcode || '')}</small></div></div>
+        <div class="mat-list">${
+          catItems.length
+            ? catItems
+                .slice(0, 200)
+                .map(
+                  (item) => `<button type="button" class="mat-item" data-boq-add-mat="${item.id}">
+              <div class="mat-item-main">${colorSwatch(item)}<div><strong>${esc(item.name)}</strong>
+              <small>${esc(item.sku)}${item.colorName ? ' · ' + esc(item.colorName) : ''}</small></div></div>
               <span>${money(item.rate)}<small>/${esc(item.unit)}</small></span>
             </button>`
-          )
-          .join('')}</div>
-      </section>
+                )
+                .join('')
+            : '<p class="muted">No products match.</p>'
+        }</div>
+      </aside>`
+      : '';
+
+  return `
+    <div class="quote-layout detailed ${mode === 'point_wise' ? 'single' : 'with-catalog'}">
+      ${catalogPanel}
       <section class="panel quote-cart">
-        <div class="panel-h"><div><h2>Quote header</h2><p>Client, site, validity and commercial terms</p></div></div>
+        <div class="panel-h"><div><h2>Quote header</h2><p>Pricing mode, client, AutoCAD notes &amp; commercial terms</p></div></div>
         <div class="form-grid">
+          <label class="full">Quote type
+            <select id="qm-pricingMode">
+              <option value="with_material" ${mode === 'with_material' ? 'selected' : ''}>With material (BOQ)</option>
+              <option value="without_material" ${mode === 'without_material' ? 'selected' : ''}>Without material (labour / install)</option>
+              <option value="point_wise" ${mode === 'point_wise' ? 'selected' : ''}>Point-wise (room × points)</option>
+            </select>
+          </label>
+          <p class="full muted" style="margin:0 0 8px">${esc(modeHint)}</p>
+          <label>Search customer
+            <input id="qm-clientSearch" type="search" placeholder="Type client name / phone / location…" value="${esc(state.clientSearch || '')}" />
+          </label>
           <label>Client
             <select id="qm-clientId">
               <option value="">Select client</option>
               ${state.clients
+                .filter((c) => {
+                  const q = String(state.clientSearch || '')
+                    .trim()
+                    .toLowerCase();
+                  if (!q) return true;
+                  return (
+                    String(c.name || '')
+                      .toLowerCase()
+                      .includes(q) ||
+                    String(c.phone || '').includes(q) ||
+                    String(c.location || '')
+                      .toLowerCase()
+                      .includes(q) ||
+                    String(c.gstin || '')
+                      .toLowerCase()
+                      .includes(q)
+                  );
+                })
                 .map(
                   (c) =>
-                    `<option value="${c.id}" ${String(m.clientId) === String(c.id) ? 'selected' : ''}>${esc(c.name)}${c.location ? ' · ' + esc(c.location) : ''}</option>`
+                    `<option value="${c.id}" ${String(m.clientId) === String(c.id) ? 'selected' : ''}>${esc(c.name)}${c.location ? ' · ' + esc(c.location) : ''}${c.billingMode === 'running_account' ? ' · RA' : ''}</option>`
                 )
                 .join('')}
             </select>
           </label>
-          <label>Title / project<input id="qm-title" value="${esc(m.title)}" placeholder="e.g. Hydrant + electrical materials – Warehouse A" /></label>
+          <label>Title / project<input id="qm-title" value="${esc(m.title)}" placeholder="e.g. Electrical points – Floor 2" /></label>
           <label>Contact person<input id="qm-contactName" value="${esc(m.contactName)}" /></label>
           <label>Phone<input id="qm-contactPhone" value="${esc(m.contactPhone)}" /></label>
           <label>Email<input id="qm-contactEmail" value="${esc(m.contactEmail)}" /></label>
           <label>Client GSTIN<input id="qm-clientGstin" value="${esc(m.clientGstin)}" placeholder="22AAAAA0000A1Z5" /></label>
           <label class="full">Site / delivery address<textarea id="qm-siteAddress" rows="2">${esc(m.siteAddress)}</textarea></label>
+          <label class="full">AutoCAD / drawing notes
+            <textarea id="qm-drawingNotes" rows="2" placeholder="Drawing ref, sheet, floor, what to cost from DWG… Upload DWG/DXF/PDF after save.">${esc(m.drawingNotes || '')}</textarea>
+          </label>
           <label>Quote date<input id="qm-quoteDate" type="date" value="${esc(m.quoteDate)}" /></label>
           <label>Valid until<input id="qm-validUntil" type="date" value="${esc(m.validUntil)}" /></label>
           <label>Place of supply<input id="qm-placeOfSupply" value="${esc(m.placeOfSupply)}" /></label>
@@ -1562,61 +2512,71 @@ function renderQuoteBuilder() {
             </select>
           </label>
           <label>Discount %<input id="qm-discountPct" type="number" min="0" max="100" step="0.1" value="${m.discountPct}" /></label>
-          <label>Advance %<input id="qm-firstPaymentPct" type="number" min="0" max="100" step="1" value="${m.firstPaymentPct}" /></label>
+          <label>Default GST %
+            <select id="qm-defaultGstPct">
+              <option value="0" ${Number(m.defaultGstPct) === 0 ? 'selected' : ''}>0%</option>
+              <option value="18" ${Number(m.defaultGstPct) !== 0 ? 'selected' : ''}>18%</option>
+            </select>
+          </label>
+          <label>Advance type
+            <select id="qm-advanceMode">
+              <option value="percent" ${m.advanceMode === 'percent' || !m.advanceMode ? 'selected' : ''}>Percentage (%)</option>
+              <option value="amount" ${m.advanceMode === 'amount' ? 'selected' : ''}>Fixed amount (₹)</option>
+              <option value="full" ${m.advanceMode === 'full' ? 'selected' : ''}>Full amount (100%)</option>
+            </select>
+          </label>
+          ${
+            (m.advanceMode || 'percent') === 'amount'
+              ? `<label>Advance amount (₹)<input id="qm-firstPaymentAmount" type="number" min="0" step="0.01" value="${m.firstPaymentAmount || 0}" /></label>`
+              : (m.advanceMode || 'percent') === 'full'
+                ? `<label>Advance<input type="text" value="Full quotation total" disabled /></label>`
+                : `<label>Advance %<input id="qm-firstPaymentPct" type="number" min="0" max="100" step="0.01" value="${m.firstPaymentPct}" /></label>`
+          }
+          ${
+            mode !== 'point_wise'
+              ? `<div class="full" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
+            <span class="muted" style="font-size:.85rem">Apply default GST% to all lines:</span>
+            <button type="button" class="btn-secondary" id="applyGstAllBtn">Apply GST to all</button>
+            <button type="button" class="chip" data-gst-preset="0">0%</button>
+            <button type="button" class="chip" data-gst-preset="18">18%</button>
+          </div>`
+              : ''
+          }
           <label class="full">Payment terms<textarea id="qm-paymentTerms" rows="2">${esc(m.paymentTerms)}</textarea></label>
           <label class="full">Delivery / schedule<textarea id="qm-deliveryTerms" rows="2">${esc(m.deliveryTerms)}</textarea></label>
           <label class="full">Warranty<textarea id="qm-warrantyTerms" rows="2">${esc(m.warrantyTerms)}</textarea></label>
           <label class="full">Notes<textarea id="qm-notes" rows="2">${esc(m.notes)}</textarea></label>
           <label class="full">Exclusions<textarea id="qm-exclusions" rows="2">${esc(m.exclusions)}</textarea></label>
         </div>
-
-        <div class="panel-h" style="margin-top:18px"><div><h2>Bill of quantities</h2><p>${lines.length} lines · edit qty, rate, GST</p></div></div>
-        ${
-          lines.length
-            ? `<div class="table-wrap"><table class="boq"><thead><tr><th>#</th><th>Description</th><th>HSN</th><th>Qty</th><th>Unit</th><th>Rate</th><th>GST%</th><th>Amount</th><th></th></tr></thead><tbody>
-            ${lines
-              .map(
-                (l, i) => `<tr>
-                <td>${i + 1}</td>
-                <td>${colorSwatch(l)}<strong>${esc(l.description)}</strong><div class="muted">${esc(l.sku || '')}${l.barcode ? ' · ' + esc(l.barcode) : ''}${l.colorName ? ' · ' + esc(l.colorName) : ''}</div></td>
-                <td><input class="tiny" data-line-hsn="${i}" value="${esc(l.hsn || '')}" /></td>
-                <td><input class="qty" data-line-qty="${i}" type="number" min="0.01" step="0.01" value="${l.qty}" /></td>
-                <td>${esc(l.unit)}</td>
-                <td><input class="qty" data-line-rate="${i}" type="number" min="0" step="0.01" value="${l.rate}" /></td>
-                <td><input class="tiny" data-line-gst="${i}" type="number" min="0" step="1" value="${l.gstPct || 18}" /></td>
-                <td><strong>${money(lineAmount(l))}</strong></td>
-                <td><button type="button" class="icon-btn" data-line-del="${i}">×</button></td>
-              </tr>`
-              )
-              .join('')}
-            </tbody></table></div>
-            <div class="totals-box">
-              <div><span>Taxable value</span><strong>${money(calc.taxable)}</strong></div>
-              <div><span>Discount (${m.discountPct || 0}%)</span><strong>− ${money(calc.discountAmount)}</strong></div>
-              <div><span>CGST</span><strong>${money(calc.cgst)}</strong></div>
-              <div><span>SGST</span><strong>${money(calc.sgst)}</strong></div>
-              <div class="grand"><span>Grand total</span><strong>${money(calc.grand)}</strong></div>
-              <div><span>Advance (${m.firstPaymentPct || 0}%)</span><strong>${money(calc.advance)}</strong></div>
-              <div><span>Balance</span><strong>${money(calc.balance)}</strong></div>
-            </div>`
-            : '<div class="empty"><h3>No BOQ lines yet</h3><p>Add materials from the catalog. Each line stores SKU, HSN, qty, rate and GST.</p></div>'
-        }
+        ${roomsBlock}
+        ${boqBlock}
       </section>
     </div>`;
+}
+
+function pricingModeLabel(mode) {
+  if (mode === 'point_wise') return 'Point-wise';
+  if (mode === 'without_material') return 'Without material';
+  return 'With material';
 }
 
 function renderQuoteDetail() {
   const q = state.quoteDetail || state.quotations.find((x) => x.id === state.quoteViewId);
   if (!q) return `<div class="panel empty"><h3>Quotation not found</h3></div>`;
   const items = q.items || [];
+  const rooms = q.rooms || [];
   const t = q.totals || {};
+  const mode = q.pricingMode || 'with_material';
   return `
+    ${renderQuoteFilesPanel(q)}
     <div class="quote-doc" id="quotePrint">
       <header class="quote-doc-head">
         <div>
-          <p class="eyebrow">DeepKamal · Material & works quotation</p>
+          <p class="eyebrow">DeepKamal · ${esc(pricingModeLabel(mode))} quotation</p>
           <h2>${esc(q.title || q.scope)}</h2>
-          <p class="muted">${esc(q.code)} · Revision ${q.revision || 1} · ${badge(q.status)}</p>
+          <p class="muted">${esc(q.code)} · Revision ${q.revision || 1} · ${badge(q.status)} · ${badge(pricingModeLabel(mode))}</p>
+          ${q.revisionNote ? `<p class="muted">Revision (${esc(q.revisionBy || '—')}): ${esc(q.revisionNote)}</p>` : ''}
+          ${q.drawingNotes ? `<p class="muted">Drawing: ${esc(q.drawingNotes)}</p>` : ''}
         </div>
         <div class="quote-doc-meta">
           <div><span>Date</span><strong>${esc(q.quoteDate || '—')}</strong></div>
@@ -1640,27 +2600,61 @@ function renderQuoteDetail() {
           <p>Place of supply: ${esc(q.placeOfSupply || '—')}</p>
           <p>GSTIN: ${esc(q.companyGstin || '—')}</p>
           <p>GST mode: ${esc(q.gstMode || 'exclusive')}</p>
+          <p>Quote type: ${esc(pricingModeLabel(mode))}</p>
         </div>
       </div>
+      ${
+        mode === 'point_wise' && rooms.length
+          ? `<div class="table-wrap" style="margin-bottom:14px">
+        <table class="boq">
+          <thead><tr><th>#</th><th>Room</th><th>Point type</th><th>Points</th><th>Rate / point</th><th>Amount</th><th>Notes</th></tr></thead>
+          <tbody>
+            ${rooms
+              .map(
+                (r, n) => `<tr>
+              <td>${n + 1}</td>
+              <td><strong>${esc(r.roomName)}</strong></td>
+              <td>${esc(r.pointType || 'Electrical point')}</td>
+              <td>${r.pointCount}</td>
+              <td>${money(r.ratePerPoint)}</td>
+              <td>${money(r.amount)}</td>
+              <td>${esc(r.notes || '—')}</td>
+            </tr>`
+              )
+              .join('')}
+          </tbody>
+        </table>
+      </div>`
+          : ''
+      }
       <div class="table-wrap">
         <table class="boq">
-          <thead><tr><th>#</th><th>Description</th><th>HSN/SAC</th><th>Qty</th><th>Unit</th><th>Rate</th><th>GST%</th><th>Tax</th><th>Amount</th></tr></thead>
+          <thead><tr><th>#</th><th>Description</th><th>HSN/SAC</th><th>Qty</th><th>Unit</th><th>Rate</th><th>GST%</th><th>Tax ₹</th><th>Amount</th><th>Line total</th></tr></thead>
           <tbody>
             ${items
-              .map(
-                (i, n) => `<tr>
+              .map((i, n) => {
+                const gst = Number(i.gstPct);
+                const gstPct = Number.isFinite(gst) ? gst : 18;
+                const amt = Number(i.amount || 0);
+                const tax = Number(i.taxAmount != null ? i.taxAmount : (amt * gstPct) / 100);
+                const total =
+                  (q.gstMode || 'exclusive') === 'inclusive'
+                    ? amt
+                    : Math.round((amt + tax) * 100) / 100;
+                return `<tr>
                 <td>${n + 1}</td>
                 <td><strong>${esc(i.description)}</strong><div class="muted">${esc(i.sku || '')}${i.specs ? ' · ' + esc(i.specs) : ''}</div></td>
                 <td>${esc(i.hsn || '—')}</td>
                 <td>${i.qty}</td>
                 <td>${esc(i.unit)}</td>
                 <td>${money(i.rate)}</td>
-                <td>${i.gstPct || 18}%</td>
-                <td>${money(i.taxAmount)}</td>
-                <td>${money(i.amount)}</td>
-              </tr>`
-              )
-              .join('') || '<tr><td colspan="9">No lines</td></tr>'}
+                <td>${gstPct}%</td>
+                <td>${money(tax)}</td>
+                <td>${money(amt)}</td>
+                <td><strong>${money(total)}</strong></td>
+              </tr>`;
+              })
+              .join('') || '<tr><td colspan="10">No lines</td></tr>'}
           </tbody>
         </table>
       </div>
@@ -1678,7 +2672,7 @@ function renderQuoteDetail() {
           <div><span>CGST</span><strong>${money(t.cgst != null ? t.cgst : (q.taxAmount || 0) / 2)}</strong></div>
           <div><span>SGST</span><strong>${money(t.sgst != null ? t.sgst : (q.taxAmount || 0) / 2)}</strong></div>
           <div class="grand"><span>Grand total</span><strong>${money(q.amount)}</strong></div>
-          <div><span>Suggested advance</span><strong>${money(q.firstPayment)}</strong></div>
+          <div><span>Advance due</span><strong>${money(q.firstPayment)}</strong></div>
           <div><span>Amount paid</span><strong>${money(q.amountPaid || 0)}</strong></div>
           <div><span>Balance</span><strong>${money(q.balance)}</strong></div>
           ${q.ticketId ? `<div><span>Linked job</span><strong>#${q.ticketId}</strong></div>` : ''}
@@ -1687,19 +2681,208 @@ function renderQuoteDetail() {
     </div>
     <div class="job-actions" style="margin-top:14px">
       ${q.status !== 'Approved' ? `<button class="btn-primary" type="button" data-quote-status="Approved">Approve${API.user.role === 'customer' ? '' : ' + create job'}</button>` : ''}
-      ${q.status !== 'Rejected' ? `<button class="btn-secondary" type="button" data-quote-status="Rejected">Reject</button>` : ''}
+      ${q.status !== 'Rejected' ? `<button class="btn-secondary" type="button" data-quote-status="Rejected">Not approve</button>` : ''}
+      <button class="btn-secondary" type="button" id="requestQuoteRevision">Request revision</button>
+      ${q.status === 'Revision' ? `<button class="btn-secondary" type="button" data-quote-status="Sent">Mark revised &amp; sent</button>` : ''}
       ${q.status === 'Draft' ? `<button class="btn-secondary" type="button" data-quote-status="Sent">Mark sent</button>` : ''}
+      ${API.user.role === 'admin' || API.user.role === 'manager' ? `<button class="btn-secondary" type="button" id="uploadQuoteFileBtn3">Upload revised file</button>` : ''}
+      <button class="btn-primary" type="button" id="printGstQuote2">Share WhatsApp / PDF</button>
+    </div>
+  `;
+}
+
+function renderQuoteFilesPanel(q) {
+  const files = q.files || [];
+  const canUpload = API.user.role === 'admin' || API.user.role === 'manager';
+  const kindLabel = (k) =>
+    k === 'original'
+      ? 'Original'
+      : k === 'revised'
+        ? 'Revised'
+        : k === 'autocad'
+          ? 'AutoCAD'
+          : 'Supporting';
+  return `
+    <div class="panel" style="margin-top:14px">
+      <div class="panel-h"><div><h2>Uploaded quotations &amp; drawings</h2>
+        <p>Original / revised PDFs, AutoCAD DWG·DXF, supporting docs · rev ${q.revision || 1}</p></div>
+        ${canUpload ? `<button class="btn-primary" type="button" id="uploadQuoteFileBtn2">+ Upload</button>` : ''}
+      </div>
+      ${
+        files.length
+          ? `<div class="list">${files
+              .map(
+                (f) => `<div class="row">
+                  <div>
+                    <strong>${esc(kindLabel(f.kind))} · ${esc(f.fileName)}</strong>
+                    <small>Rev ${f.revisionNo || 1}${f.uploaderName ? ` · ${esc(f.uploaderName)}` : ''}${
+                      f.createdAt ? ` · ${esc(String(f.createdAt).slice(0, 16).replace('T', ' '))}` : ''
+                    }${f.notes ? ` · ${esc(f.notes)}` : ''}</small>
+                  </div>
+                  <div class="row-actions">
+                    ${badge(kindLabel(f.kind))}
+                    <button type="button" class="btn-secondary" data-quote-file-view="${f.id}">View</button>
+                    ${canUpload ? `<button type="button" class="btn-secondary" data-quote-file-del="${f.id}">Delete</button>` : ''}
+                  </div>
+                </div>`
+              )
+              .join('')}</div>`
+          : `<div class="empty"><h3>No files uploaded</h3><p>${
+              canUpload
+                ? 'Upload the signed PDF / image quotation, then add revised versions as they change.'
+                : 'When DeepKamal uploads a PDF or revised quote, it appears here.'
+            }</p></div>`
+      }
     </div>`;
+}
+
+function dataUrlToObjectUrl(dataUrl, mimeHint) {
+  const raw = String(dataUrl || '');
+  if (!raw) return '';
+  if (raw.startsWith('blob:')) return raw;
+  try {
+    const comma = raw.indexOf(',');
+    const header = comma >= 0 ? raw.slice(0, comma) : '';
+    const body = comma >= 0 ? raw.slice(comma + 1) : raw;
+    const mime = (header.match(/data:([^;]+)/) || [])[1] || mimeHint || 'application/octet-stream';
+    const binary = atob(body);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return URL.createObjectURL(new Blob([bytes], { type: mime }));
+  } catch {
+    return raw;
+  }
+}
+
+function openFileViewer({ title, meta, data, mime, fileName }) {
+  const mimeType = mime || '';
+  const src = dataUrlToObjectUrl(data, mimeType);
+  const isImage = /^image\//i.test(mimeType) || /^data:image\//i.test(String(data || ''));
+  const isPdf = /pdf/i.test(mimeType) || /pdf/i.test(fileName || '') || /^data:application\/pdf/i.test(String(data || ''));
+  openSheet(`
+    <h2>${esc(title || fileName || 'Document')}</h2>
+    ${meta ? `<p class="meta">${esc(meta)}</p>` : ''}
+    ${
+      isImage
+        ? `<img class="complaint-full" src="${esc(src)}" alt="${esc(fileName || title || '')}" />`
+        : isPdf
+          ? `<iframe class="quote-file-frame" src="${esc(src)}" title="${esc(fileName || 'PDF')}"></iframe>`
+          : `<p class="meta">Preview not available for this file type. Use Open / Download.</p>`
+    }
+    <div class="job-actions" style="margin-top:12px">
+      <a class="btn-primary" href="${esc(src)}" target="_blank" rel="noopener" style="text-decoration:none;text-align:center">Open in new tab</a>
+      <a class="btn-secondary" href="${esc(src)}" download="${esc(fileName || 'document')}" style="text-decoration:none;text-align:center">Download</a>
+    </div>
+  `);
+}
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error('Could not read file'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function openQuoteUploadSheet() {
+  const q = state.quoteDetail;
+  if (!q?.id) return toast('Open a quotation first');
+  openSheet(`
+    <h2>Upload quotation file</h2>
+    <p class="meta">${esc(q.code)} · current revision ${q.revision || 1}</p>
+    <form id="quoteUploadForm" class="login-form">
+      <label>Type
+        <select name="kind" required>
+          <option value="original">Original quotation</option>
+          <option value="revised">Revised quotation (bumps revision)</option>
+          <option value="autocad">AutoCAD drawing (DWG / DXF / PDF)</option>
+          <option value="supporting">Supporting document</option>
+        </select>
+      </label>
+      <label>File (PDF / image / Word / DWG / DXF)
+        <input name="file" type="file" accept="application/pdf,image/*,.doc,.docx,.dwg,.dxf,.dwf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/octet-stream" required />
+      </label>
+      <label>Notes (optional)<input name="notes" maxlength="200" placeholder="e.g. Floor-2 electrical layout · cost from this drawing" /></label>
+      <p class="form-error" id="quoteUploadError" role="alert"></p>
+      <button class="btn-primary" type="submit" style="width:100%">Upload</button>
+    </form>
+  `);
+  document.getElementById('quoteUploadForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const errEl = document.getElementById('quoteUploadError');
+    if (errEl) errEl.textContent = '';
+    const fd = new FormData(e.target);
+    const file = fd.get('file');
+    if (!file || !file.size) {
+      if (errEl) errEl.textContent = 'Choose a file';
+      return;
+    }
+    if (file.size > 3.5 * 1024 * 1024) {
+      if (errEl) errEl.textContent = 'Keep file under 3.5 MB';
+      return;
+    }
+    try {
+      setBusy(true, 'Uploading…');
+      const fileData = await readFileAsDataUrl(file);
+      const data = await API.post(`/quotations/${q.id}/files`, {
+        kind: fd.get('kind'),
+        fileName: file.name,
+        mimeType: file.type || undefined,
+        fileData,
+        notes: fd.get('notes') || undefined
+      });
+      state.quoteDetail = data.quotation || state.quoteDetail;
+      if (data.quotation) {
+        const idx = state.quotations.findIndex((x) => x.id === data.quotation.id);
+        if (idx >= 0) state.quotations[idx] = { ...state.quotations[idx], ...data.quotation, files: data.quotation.files };
+      }
+      closeSheet();
+      toast(`Uploaded · Rev ${data.quotation?.revision || q.revision || 1}`);
+      render();
+    } catch (err) {
+      if (errEl) errEl.textContent = err.message;
+      toast(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+}
+
+async function viewQuoteFile(fileId) {
+  const q = state.quoteDetail;
+  if (!q?.id) return;
+  try {
+    setBusy(true, 'Loading file…');
+    const data = await API.get(`/quotations/${q.id}/files/${fileId}`);
+    const f = data.file;
+    if (!f?.fileData) throw new Error('File empty');
+    openFileViewer({
+      title: f.fileName,
+      meta: `${f.kind} · Rev ${f.revisionNo || 1}${f.notes ? ' · ' + f.notes : ''}`,
+      data: f.fileData,
+      mime: f.mimeType,
+      fileName: f.fileName
+    });
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    setBusy(false);
+  }
 }
 
 function renderAttendance() {
   document.getElementById('eyebrow').textContent = 'Payroll';
-  document.getElementById('title').textContent = 'Attendance';
-  const isOps = API.user.role === 'admin' || API.user.role === 'manager';
-  document.getElementById('topCta').innerHTML = isOps
-    ? `<button class="btn-secondary" type="button" id="markAllHalf">Mark all half-day</button>
+  document.getElementById('title').textContent = 'Hajari register';
+  const isOwner = API.user.role === 'admin';
+  const canViewAtt = isOwner || API.user.role === 'manager';
+  document.getElementById('topCta').innerHTML = isOwner
+    ? `<button class="btn-secondary" type="button" id="markAllAbsent">Mark all absent</button>
+       <button class="btn-secondary" type="button" id="markAllHalf">Mark all half-day</button>
        <button class="btn-primary" type="button" id="markAllPresent">Mark all present</button>`
-    : '';
+    : canViewAtt
+      ? `<span class="muted">View only — owner marks attendance</span>`
+      : '';
 
   if (API.user.role === 'resource') {
     state.view = 'home';
@@ -1710,38 +2893,153 @@ function renderAttendance() {
     return `<div class="panel empty"><h3>No field team found</h3><p>Add partners in Team, then mark attendance here.</p></div>`;
   }
 
-  const presentToday = state.attendance.filter((a) => a.today === 'Present' || a.today === 'Half day').length;
+  const day = state.attendanceDate || new Date().toISOString().slice(0, 10);
+  const month = state.attendanceMonth || day.slice(0, 7);
+  const visible = state.attendance.filter((a) => !a.hiddenInAttendance);
+  const hidden = state.attendance.filter((a) => a.hiddenInAttendance);
+  const presentToday = visible.filter((a) => a.today === 'Present' || a.today === 'Half day').length;
+  const cols = (state.attendanceDateColumns || []).slice(0, 31);
   return `
     <div class="metrics">
-      <article class="metric"><span>Present today</span><strong>${presentToday}/${state.attendance.length}</strong></article>
-      <article class="metric"><span>Payroll total</span><strong>${money(state.payrollTotal || 0)}</strong></article>
+      <article class="metric"><span>Present on date</span><strong>${presentToday}/${visible.length}</strong></article>
+      <article class="metric"><span>Month payroll</span><strong>${money(state.payrollTotal || 0)}</strong></article>
+      <article class="metric"><span>Hidden partners</span><strong>${hidden.length}</strong></article>
     </div>
-    <div class="panel table-wrap">
-      <div class="panel-h"><div><h2>Field team — today</h2><p>Mark attendance · set contract or daily wage for the day</p></div>
-        <select id="dayWorkType"><option value="daily_wage">Day type: Daily wage</option><option value="contract">Day type: Contract</option></select>
+    <div class="panel">
+      <div class="panel-h"><div><h2>Date &amp; month</h2><p>FOLLOWUP-style hajari · pick any date, mark P/H/A, site &amp; work</p></div></div>
+      <div class="form-grid" style="margin-bottom:0">
+        <label>Attendance date<input type="date" id="attDate" value="${esc(day)}" /></label>
+        <label>Month register<input type="month" id="attMonth" value="${esc(month)}" /></label>
+        ${
+          isOwner
+            ? `<label>Day type — for all
+          <select id="dayWorkType">
+            <option value="daily_wage" ${(state.attendanceAllType || 'daily_wage') === 'daily_wage' ? 'selected' : ''}>Daily wage</option>
+            <option value="contract" ${state.attendanceAllType === 'contract' ? 'selected' : ''}>Contract</option>
+          </select>
+        </label>
+        <label>&nbsp;
+          <button type="button" class="btn-secondary" id="applyDayTypeAll">Apply day type to all marked</button>
+        </label>
+        <label>Unhide partner
+          <select id="unhidePartner">
+            <option value="">${hidden.length ? 'Choose who to unhide…' : 'None hidden'}</option>
+            ${hidden.map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}
+          </select>
+        </label>
+        <label>Travelling allowance (all present)
+          <button type="button" class="btn-secondary" id="markTaAll">TA on for marked present</button>
+        </label>`
+            : `<p class="full muted">Manager can view hajari; only owner can mark or edit.</p>`
+        }
       </div>
+    </div>
+    ${isOwner ? `<div class="panel">
+      <div class="panel-h"><div><h2>Distribute work-days</h2>
+        <p>If 10 days of work happen on this one date, split hajari across the selected partners. Pay = share × wage. TA is 1 per person per day, not × hajari.</p></div></div>
+      <div class="form-grid">
+        <label>Total hajari / work-days<input id="splitTotal" type="number" min="0.5" step="0.5" value="10" /></label>
+        <label>Site / party<input id="splitSite" placeholder="Client / site" /></label>
+        <label class="full">Partners
+          <div class="chips" id="splitPartners">${visible
+            .map(
+              (a) =>
+                `<label class="chip"><input type="checkbox" data-split-id="${a.id}" /> ${esc(a.name)}</label>`
+            )
+            .join('')}</div>
+        </label>
+        <label>TA for each selected
+          <select id="splitTa"><option value="1">Yes — 1 TA each</option><option value="0">No TA</option></select>
+        </label>
+        <label>&nbsp;<button type="button" class="btn-primary" id="splitHajiriBtn">Distribute &amp; mark present</button></label>
+      </div>
+    </div>` : ''}
+    <div class="panel table-wrap">
+      <div class="panel-h"><div><h2>${isOwner ? 'Mark' : 'Hajari'} for ${esc(day)}</h2><p>Hajari units shown as numbers · TA once per day</p></div></div>
       <table>
-        <thead><tr><th>Name</th><th>Rate</th><th>Days</th><th>Payable</th><th>Today</th><th>Mark</th></tr></thead>
-        <tbody>${state.attendance
-          .map(
-            (a) => `<tr>
+        <thead><tr><th>Name</th><th>Rate</th><th>Hajari</th><th>TA days</th><th>Payable</th><th>Advance</th><th>Site / work</th><th>Day type</th><th>Status</th>${isOwner ? '<th>Mark</th>' : ''}</tr></thead>
+        <tbody>${visible
+          .map((a) => {
+            const d = a.dayDetail || {};
+            return `<tr>
               <td><strong>${esc(a.name)}</strong><div class="muted">${esc(a.role || '')}</div></td>
               <td>${money(a.rate)}</td>
-              <td>${a.days}</td>
+              <td>${a.days}${d.hajiri ? `<div class="muted">today ${d.hajiri}</div>` : ''}</td>
+              <td>${a.taDays || 0}${d.taFlag ? `<div class="muted">TA today</div>` : ''}</td>
               <td>${money(a.payable)}</td>
-              <td>${badge(a.today)}</td>
-              <td>
+              <td>${money(a.advances || 0)}</td>
+              <td class="muted">${esc(d.siteLabel || '—')}${d.workDone ? `<div>${esc(d.workDone)}</div>` : ''}${d.crewCount > 1 ? `<div>Crew ${d.crewCount}</div>` : ''}</td>
+              <td>${(() => {
+                const wt = (state.attendanceRowType || {})[a.id] || d.workType || state.attendanceAllType || 'daily_wage';
+                return isOwner
+                  ? `<select data-att-wt="${a.id}" style="padding:4px 6px">
+                  <option value="daily_wage" ${wt === 'daily_wage' ? 'selected' : ''}>Daily wage</option>
+                  <option value="contract" ${wt === 'contract' ? 'selected' : ''}>Contract</option>
+                </select>`
+                  : esc(wt === 'contract' ? 'Contract' : 'Daily wage');
+              })()}</td>
+              <td>${badge(a.today || 'Not marked')}${d.hajiri != null && a.today && a.today !== 'Absent' ? `<div class="muted">${d.hajiri} hajari</div>` : ''}</td>
+              ${
+                isOwner
+                  ? `<td>
                 <div class="att-actions">
                   <button type="button" class="att-btn ${a.today === 'Present' ? 'on' : ''}" data-att="${a.id}" data-status="Present">P</button>
                   <button type="button" class="att-btn ${a.today === 'Half day' ? 'on' : ''}" data-att="${a.id}" data-status="Half day">H</button>
                   <button type="button" class="att-btn ${a.today === 'Absent' ? 'on' : ''}" data-att="${a.id}" data-status="Absent">A</button>
+                  <button type="button" class="att-btn ${d.taFlag ? 'on' : ''}" data-att-ta="${a.id}" title="Travelling allowance (1 per day)">TA</button>
+                  <button type="button" class="btn-secondary" data-att-detail="${a.id}" style="padding:4px 8px">Detail</button>
+                  <button type="button" class="icon-btn" data-att-hide="${a.id}" title="Hide from register">Hide</button>
                 </div>
-              </td>
-            </tr>`
-          )
+              </td>`
+                  : ''
+              }
+            </tr>`;
+          })
           .join('')}
         </tbody>
       </table>
+    </div>
+    <div class="panel table-wrap">
+      <div class="panel-h"><div><h2>Month register ${esc(month)}</h2><p>Each cell is hajari count (A = absent)</p></div></div>
+      <div style="overflow:auto">
+        <table class="boq att-register">
+          <thead><tr><th>Name</th>${cols.map((c) => `<th title="${esc(c)}">${esc(c.slice(8))}</th>`).join('')}<th>Hajari</th><th>TA</th><th>Pay</th></tr></thead>
+          <tbody>
+            ${visible
+              .map((a) => {
+                const reg = a.register || {};
+                return `<tr>
+                  <td><strong>${esc(a.name)}</strong></td>
+                  ${cols
+                    .map((c) => {
+                      const cell = reg[c];
+                      const units = cell
+                        ? cell.status === 'Absent'
+                          ? 0
+                          : Number(cell.hajiri != null ? cell.hajiri : cell.status === 'Half day' ? 0.5 : 1)
+                        : null;
+                      const letter = !cell
+                        ? ''
+                        : cell.status === 'Absent'
+                          ? 'A'
+                          : String(units);
+                      const cls = !letter
+                        ? ''
+                        : letter === 'A'
+                          ? 'absent'
+                          : 'on';
+                      return `<td class="att-cell ${cls}" data-att-cell="${a.id}" data-att-date="${c}" title="${esc(c)} · ${esc(cell?.status || 'unmarked')} · ${units != null ? units + ' hajari' : ''}${cell?.taFlag ? ' · TA' : ''}${cell?.siteLabel ? ' · ' + esc(cell.siteLabel) : ''}">${letter}${cell?.taFlag && letter && letter !== 'A' ? 't' : ''}</td>`;
+                    })
+                    .join('')}
+                  <td>${a.days}</td>
+                  <td>${a.taDays || 0}</td>
+                  <td>${money(a.payable)}</td>
+                </tr>`;
+              })
+              .join('')}
+          </tbody>
+        </table>
+      </div>
     </div>`;
 }
 
@@ -1779,27 +3077,116 @@ function renderApprovals() {
     }`;
 }
 
+function openChangePasswordSheet() {
+  const isOwner = API.user.role === 'admin';
+  let otpSent = false;
+  openSheet(`
+    <h2>${esc(t('changePassword', 'Change password'))}</h2>
+    ${isOwner ? `<p class="meta">${esc(t('changePasswordOwnerHint'))}</p>` : `<p class="meta">${esc(t('changePasswordHint'))}</p>`}
+    <form id="passForm" class="login-form">
+      ${
+        API.user.mustChangePassword
+          ? ''
+          : `<label>${esc(t('currentPassword', 'Current password'))}<input name="currentPassword" type="password" required autocomplete="current-password" /></label>`
+      }
+      <label>${esc(t('newPassword', 'New password'))}<input name="newPassword" type="password" minlength="6" required autocomplete="new-password" /></label>
+      <label>${esc(t('confirmNewPassword', 'Confirm new password'))}<input name="confirmPassword" type="password" minlength="6" required autocomplete="new-password" /></label>
+      ${
+        isOwner
+          ? `<div class="otp-gate">
+              <p class="meta" id="passOtpHint">${esc(t('otpRequiredOwner'))}</p>
+              <button class="btn-secondary" type="button" id="passSendOtp" style="width:100%;margin-bottom:10px">${esc(t('sendOtpToChange', 'Send OTP'))}</button>
+              <label>${esc(t('otpCode', 'OTP from SMS'))}<input name="otp" id="passOtpCode" inputmode="numeric" pattern="\\d{6}" maxlength="6" required autocomplete="one-time-code" /></label>
+            </div>`
+          : ''
+      }
+      <p class="form-error" id="passError" role="alert"></p>
+      <button class="btn-primary" type="submit" style="width:100%">${esc(t('savePassword', 'Save password'))}</button>
+    </form>`);
+
+  const errEl = document.getElementById('passError');
+  document.getElementById('passSendOtp')?.addEventListener('click', async () => {
+    if (errEl) errEl.textContent = '';
+    try {
+      setBusy(true, t('sendOtp', 'Send OTP'));
+      const data = await API.post('/auth/request-change-password-otp', {});
+      otpSent = true;
+      const hint = document.getElementById('passOtpHint');
+      if (hint) hint.textContent = tf('otpSentTo', { mask: data.targetMasked || '***' });
+      toast(t('sendOtp', 'Send OTP') + (data.targetMasked ? ` · ${data.targetMasked}` : ''));
+      document.getElementById('passOtpCode')?.focus();
+    } catch (err) {
+      if (errEl) errEl.textContent = err.message;
+      toast(err.message);
+    } finally {
+      setBusy(false);
+    }
+  });
+
+  document.getElementById('passForm').onsubmit = async (e) => {
+    e.preventDefault();
+    if (errEl) errEl.textContent = '';
+    const fd = new FormData(e.target);
+    const newPassword = String(fd.get('newPassword') || '');
+    const confirmPassword = String(fd.get('confirmPassword') || '');
+    if (newPassword !== confirmPassword) {
+      if (errEl) errEl.textContent = t('confirmMismatch');
+      return;
+    }
+    if (isOwner && !otpSent) {
+      if (errEl) errEl.textContent = t('sendOtpFirst');
+      return;
+    }
+    try {
+      setBusy(true, t('savePassword', 'Save password'));
+      const body = {
+        currentPassword: fd.get('currentPassword') || undefined,
+        newPassword
+      };
+      if (isOwner) body.otp = String(fd.get('otp') || '').trim();
+      await API.post('/auth/change-password', body);
+      API.user.mustChangePassword = false;
+      localStorage.setItem('deepkamal.user', JSON.stringify(API.user));
+      closeSheet();
+      toast(t('passwordUpdated', 'Password updated'));
+      render();
+    } catch (err) {
+      if (errEl) errEl.textContent = err.message;
+      toast(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+}
+
 function renderAccount() {
-  document.getElementById('eyebrow').textContent = 'Profile';
-  document.getElementById('title').textContent = 'Account';
+  document.getElementById('eyebrow').textContent = t('profile', 'Profile');
+  document.getElementById('title').textContent = t('account', 'Account');
   document.getElementById('topCta').innerHTML = '';
   const offlinePending = window.DKOffline ? DKOffline.pending() : 0;
   const isPartner = API.user.role === 'resource';
+  const isOwner = API.user.role === 'admin';
+  const lang = window.DKI18n ? DKI18n.getLang() : 'en';
   return `<div class="panel"><div class="list">
     <div class="row"><div><strong>${esc(API.user.name)}</strong><small>${esc(API.user.email)}</small></div>${badge(API.user.role)}</div>
-    ${API.user.mustChangePassword ? `<div class="row"><div><strong>Password change required</strong><small>Set your own password before continuing field work</small></div>${badge('Action')}</div>` : ''}
-    <div class="row"><div><strong>Change password</strong><small>Personal login — not the shared demo password</small></div>
-      <button class="btn-secondary" type="button" id="changePassBtn">Update</button></div>
+    <div class="row"><div><strong>${esc(t('language', 'Language'))}</strong><small>${esc(t('languageHint', 'App language for this device'))}</small></div>
+      <div class="lang-switch" role="group" aria-label="Language" style="margin:0">
+        <button type="button" class="lang-btn ${lang === 'en' ? 'active' : ''}" data-set-lang="en">EN</button>
+        <button type="button" class="lang-btn ${lang === 'hi' ? 'active' : ''}" data-set-lang="hi">हिन्दी</button>
+      </div></div>
+    ${API.user.mustChangePassword ? `<div class="row"><div><strong>${esc(t('passwordChangeRequired'))}</strong><small>${esc(t('passwordChangeRequiredHint'))}</small></div>${badge(t('action', 'Action'))}</div>` : ''}
+    <div class="row"><div><strong>${esc(t('changePassword', 'Change password'))}</strong><small>${esc(isOwner ? t('changePasswordOwnerHint') : t('changePasswordHint'))}</small></div>
+      <button class="btn-secondary" type="button" id="changePassBtn">${esc(t('update', 'Update'))}</button></div>
     ${
       isPartner
-        ? `<div class="row"><div><strong>Partner PIN</strong><small>4–6 digits for fast field login</small></div>
-      <button class="btn-primary" type="button" id="setPinBtn">Set PIN</button></div>`
+        ? `<div class="row"><div><strong>${esc(t('partnerPin'))}</strong><small>${esc(t('partnerPinHint'))}</small></div>
+      <button class="btn-primary" type="button" id="setPinBtn">${esc(t('setPin'))}</button></div>`
         : ''
     }
-    <div class="row"><div><strong>Offline queue</strong><small>${offlinePending} action(s) waiting to sync</small></div>
-      <button class="btn-secondary" type="button" id="flushOffline">Sync now</button></div>
-    <div class="row logout-row"><div><strong>Sign out</strong><small>Clear this device session</small></div>
-      <button class="btn-logout-lg" type="button" id="logout2">Log out</button></div>
+    <div class="row"><div><strong>${esc(t('offlineQueue', 'Offline queue'))}</strong><small>${esc(tf('offlinePending', { n: offlinePending }))}</small></div>
+      <button class="btn-secondary" type="button" id="flushOffline">${esc(t('syncNow', 'Sync now'))}</button></div>
+    <div class="row logout-row"><div><strong>${esc(t('signOut', 'Sign out'))}</strong><small>${esc(t('clearSession', 'Clear this device session'))}</small></div>
+      <button class="btn-logout-lg" type="button" id="logout2">${esc(t('logOut', 'Log out'))}</button></div>
   </div></div>`;
 }
 
@@ -1854,7 +3241,364 @@ function renderDatabase() {
   `;
 }
 
+function compressImageFile(file, maxSide = 1280, quality = 0.72) {
+  return new Promise((resolve, reject) => {
+    if (!file) return reject(new Error('No photo selected'));
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, w, h);
+        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+        URL.revokeObjectURL(url);
+        resolve(dataUrl);
+      } catch (err) {
+        URL.revokeObjectURL(url);
+        reject(err);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('Could not read photo'));
+    };
+    img.src = url;
+  });
+}
+
+function openComplaintSheet() {
+  const orderOpts = (state.orders || [])
+    .slice(0, 20)
+    .map((o) => `<option value="${o.id}">${esc(o.code || o.id)} · ${esc(o.serviceName || o.status || '')}</option>`)
+    .join('');
+  const pin = { latitude: null, longitude: null, accuracy: null, label: '' };
+  let photoData = null;
+  openSheet(`
+    <h2>New complaint</h2>
+    <p class="meta">Pin your location and capture a photo. Ops will follow up on your registered mobile.</p>
+    <form id="complaintForm" class="login-form">
+      <label>Category
+        <select name="category" required>
+          <option>Service</option>
+          <option>Billing</option>
+          <option>Partner conduct</option>
+          <option>Delay</option>
+          <option>Quality</option>
+          <option>Safety</option>
+          <option>Other</option>
+        </select>
+      </label>
+      <label>Priority
+        <select name="priority">
+          <option>Normal</option>
+          <option>Low</option>
+          <option>High</option>
+          <option>Urgent</option>
+        </select>
+      </label>
+      <label>Subject<input name="subject" required maxlength="120" placeholder="Short summary" /></label>
+      <label>Details<textarea name="details" rows="4" placeholder="What happened, when, and what you need"></textarea></label>
+      ${
+        orderOpts
+          ? `<label>Related booking (optional)<select name="orderId"><option value="">— None —</option>${orderOpts}</select></label>`
+          : ''
+      }
+      <div class="complaint-capture">
+        <p class="meta" id="complaintGeoStatus">Location not pinned yet</p>
+        <button class="btn-secondary" type="button" id="complaintPinBtn" style="width:100%;margin-bottom:10px">Pin my location</button>
+        <label>Photo (camera)
+          <input id="complaintPhotoInput" name="photo" type="file" accept="image/*" capture="environment" ${API.user?.role === 'customer' ? 'required' : ''} />
+        </label>
+        <img id="complaintPhotoPreview" class="complaint-preview" alt="" hidden />
+      </div>
+      <p class="form-error" id="complaintError" role="alert"></p>
+      <button class="btn-primary" type="submit" style="width:100%">Submit complaint</button>
+    </form>
+  `);
+
+  document.getElementById('complaintPinBtn')?.addEventListener('click', () => {
+    const statusEl = document.getElementById('complaintGeoStatus');
+    if (!navigator.geolocation) {
+      if (statusEl) statusEl.textContent = 'This device has no GPS';
+      return;
+    }
+    if (statusEl) statusEl.textContent = 'Pinning location…';
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        pin.latitude = pos.coords.latitude;
+        pin.longitude = pos.coords.longitude;
+        pin.accuracy = pos.coords.accuracy;
+        pin.label = `GPS ±${Math.round(pos.coords.accuracy || 0)}m`;
+        if (statusEl) {
+          statusEl.textContent = `Pinned ${pin.latitude.toFixed(5)}, ${pin.longitude.toFixed(5)} (±${Math.round(pin.accuracy || 0)}m)`;
+        }
+        toast('Location pinned');
+      },
+      (err) => {
+        if (statusEl) statusEl.textContent = err.message || 'Could not get location — allow GPS and retry';
+        toast('Allow location access to pin complaint');
+      },
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
+    );
+  });
+
+  document.getElementById('complaintPhotoInput')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    const preview = document.getElementById('complaintPhotoPreview');
+    const errEl = document.getElementById('complaintError');
+    if (errEl) errEl.textContent = '';
+    photoData = null;
+    if (!file) {
+      if (preview) preview.hidden = true;
+      return;
+    }
+    try {
+      setBusy(true, 'Preparing photo…');
+      photoData = await compressImageFile(file);
+      if (preview) {
+        preview.src = photoData;
+        preview.hidden = false;
+      }
+    } catch (err) {
+      if (errEl) errEl.textContent = err.message;
+      toast(err.message);
+      if (preview) preview.hidden = true;
+    } finally {
+      setBusy(false);
+    }
+  });
+
+  document.getElementById('complaintForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const errEl = document.getElementById('complaintError');
+    if (errEl) errEl.textContent = '';
+    const needPin = API.user?.role === 'customer';
+    if (needPin && (pin.latitude == null || pin.longitude == null)) {
+      if (errEl) errEl.textContent = 'Pin your location before submitting';
+      return;
+    }
+    if (needPin && !photoData) {
+      if (errEl) errEl.textContent = 'Capture a photo before submitting';
+      return;
+    }
+    const fd = new FormData(e.target);
+    try {
+      setBusy(true, 'Filing complaint…');
+      const data = await API.post('/complaints', {
+        category: fd.get('category'),
+        priority: fd.get('priority'),
+        subject: fd.get('subject'),
+        details: fd.get('details'),
+        orderId: fd.get('orderId') || undefined,
+        latitude: pin.latitude,
+        longitude: pin.longitude,
+        locationAccuracy: pin.accuracy,
+        locationLabel: pin.label,
+        photoData
+      });
+      closeSheet();
+      toast(`Filed ${data.complaint.code}`);
+      const list = await API.get('/complaints');
+      state.complaints = list.complaints || [];
+      goView('complaints');
+    } catch (err) {
+      if (errEl) errEl.textContent = err.message;
+      toast(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+}
+
+function openCloseComplaintOtpSheet(complaintId, prevStatus) {
+  const row = (state.complaints || []).find((c) => String(c.id) === String(complaintId));
+  let otpSent = false;
+  openSheet(`
+    <h2>Close complaint</h2>
+    <p class="meta">${esc(row?.code || '')} · ${esc(row?.subject || '')}</p>
+    <p class="meta">Customer receives an SMS OTP. Owner/manager must enter that OTP to close.</p>
+    <form id="closeComplaintForm" class="login-form">
+      <button class="btn-secondary" type="button" id="sendCloseOtpBtn" style="width:100%;margin-bottom:10px">Send OTP to customer</button>
+      <p class="meta" id="closeOtpHint">OTP not sent yet</p>
+      <label>Customer OTP<input name="otp" id="closeOtpCode" inputmode="numeric" pattern="\\d{6}" maxlength="6" required autocomplete="one-time-code" /></label>
+      <label>Resolution notes (optional)<textarea name="resolutionNotes" rows="3">${esc(row?.resolutionNotes || '')}</textarea></label>
+      <p class="form-error" id="closeComplaintError" role="alert"></p>
+      <button class="btn-primary" type="submit" style="width:100%">Verify OTP &amp; close</button>
+    </form>
+  `);
+
+  const errEl = document.getElementById('closeComplaintError');
+  const hintEl = document.getElementById('closeOtpHint');
+
+  document.getElementById('sendCloseOtpBtn')?.addEventListener('click', async () => {
+    if (errEl) errEl.textContent = '';
+    try {
+      setBusy(true, 'Sending OTP…');
+      const data = await API.post(`/complaints/${complaintId}/request-close-otp`, {});
+      otpSent = true;
+      if (hintEl) {
+        hintEl.textContent = `SMS sent to ${data.targetMasked || 'customer'}${
+          data.devCode ? ` · demo ${data.devCode}` : ''
+        }`;
+      }
+      if (data.devCode) toast(`Close OTP ${data.devCode}`);
+      else toast('OTP sent to customer');
+      document.getElementById('closeOtpCode')?.focus();
+    } catch (err) {
+      if (errEl) errEl.textContent = err.message;
+      toast(err.message);
+    } finally {
+      setBusy(false);
+    }
+  });
+
+  document.getElementById('closeComplaintForm').onsubmit = async (e) => {
+    e.preventDefault();
+    if (errEl) errEl.textContent = '';
+    if (!otpSent) {
+      if (errEl) errEl.textContent = 'Send OTP to the customer first';
+      return;
+    }
+    const fd = new FormData(e.target);
+    try {
+      setBusy(true, 'Closing…');
+      await API.patch(`/complaints/${complaintId}`, {
+        status: 'Closed',
+        otp: String(fd.get('otp') || '').trim(),
+        resolutionNotes: fd.get('resolutionNotes') || undefined
+      });
+      closeSheet();
+      toast('Complaint closed');
+      const list = await API.get('/complaints');
+      state.complaints = list.complaints || [];
+      render();
+    } catch (err) {
+      if (errEl) errEl.textContent = err.message;
+      toast(err.message);
+      const sel = document.querySelector(`[data-complaint-status="${complaintId}"]`);
+      if (sel && prevStatus) sel.value = prevStatus;
+    } finally {
+      setBusy(false);
+    }
+  };
+}
+
 function bindScreen() {
+  document.querySelectorAll('[data-go]').forEach((btn) => {
+    btn.onclick = () => goView(btn.dataset.go);
+  });
+  document.getElementById('newComplaintBtn')?.addEventListener('click', () => openComplaintSheet());
+  document.getElementById('refreshComplaintsBtn')?.addEventListener('click', async () => {
+    try {
+      setBusy(true, t('loading', 'Loading…'));
+      const list = await API.get('/complaints');
+      state.complaints = list.complaints || [];
+      render();
+      toast(t('complaints', 'Complaints'));
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      setBusy(false);
+    }
+  });
+  document.querySelectorAll('[data-complaint-status]').forEach((sel) => {
+    sel.onchange = async () => {
+      const id = sel.dataset.complaintStatus;
+      const prev = sel.dataset.prevStatus || 'Open';
+      const next = sel.value;
+      if (next === 'Closed') {
+        sel.value = prev;
+        openCloseComplaintOtpSheet(id, prev);
+        return;
+      }
+      try {
+        setBusy(true, 'Updating…');
+        await API.patch(`/complaints/${id}`, { status: next });
+        sel.dataset.prevStatus = next;
+        toast(`Marked ${next}`);
+        const list = await API.get('/complaints');
+        state.complaints = list.complaints || [];
+        render();
+      } catch (err) {
+        sel.value = prev;
+        toast(err.message);
+      } finally {
+        setBusy(false);
+      }
+    };
+  });
+  document.querySelectorAll('[data-complaint-photo]').forEach((btn) => {
+    btn.onclick = async () => {
+      const id = btn.dataset.complaintPhoto;
+      let row = (state.complaints || []).find((c) => String(c.id) === String(id));
+      try {
+        setBusy(true, 'Loading photo…');
+        const data = await API.get(`/complaints/${id}`);
+        row = data.complaint || row;
+        if (row) {
+          const idx = (state.complaints || []).findIndex((c) => String(c.id) === String(id));
+          if (idx >= 0) state.complaints[idx] = { ...state.complaints[idx], ...row };
+        }
+      } catch (err) {
+        toast(err.message);
+        return;
+      } finally {
+        setBusy(false);
+      }
+      if (!row?.photoData) return toast('No photo on this complaint');
+      const mapHref =
+        row.latitude != null && row.longitude != null
+          ? `https://www.openstreetmap.org/?mlat=${encodeURIComponent(row.latitude)}&mlon=${encodeURIComponent(row.longitude)}#map=17/${encodeURIComponent(row.latitude)}/${encodeURIComponent(row.longitude)}`
+          : null;
+      openSheet(`
+        <h2>${esc(row.code)} photo</h2>
+        <p class="meta">${esc(row.subject || '')}${
+          row.latitude != null
+            ? ` · ${Number(row.latitude).toFixed(5)}, ${Number(row.longitude).toFixed(5)}`
+            : ''
+        }</p>
+        <img class="complaint-full" src="${esc(row.photoData)}" alt="Complaint evidence" />
+        ${mapHref ? `<p style="margin-top:12px"><a href="${esc(mapHref)}" target="_blank" rel="noopener">Open pinned map</a></p>` : ''}
+      `);
+    };
+  });
+  document.querySelectorAll('[data-complaint-note]').forEach((btn) => {
+    btn.onclick = () => {
+      const id = btn.dataset.complaintNote;
+      const row = (state.complaints || []).find((c) => String(c.id) === String(id));
+      openSheet(`
+        <h2>Resolution notes</h2>
+        <p class="meta">${esc(row?.code || '')} · ${esc(row?.subject || '')}</p>
+        <form id="complaintNoteForm" class="login-form">
+          <label>Notes<textarea name="resolutionNotes" rows="4">${esc(row?.resolutionNotes || '')}</textarea></label>
+          <button class="btn-primary" type="submit" style="width:100%">Save notes</button>
+        </form>
+      `);
+      document.getElementById('complaintNoteForm').onsubmit = async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        try {
+          setBusy(true, 'Saving…');
+          await API.patch(`/complaints/${id}`, { resolutionNotes: fd.get('resolutionNotes') });
+          closeSheet();
+          toast('Notes saved');
+          const list = await API.get('/complaints');
+          state.complaints = list.complaints || [];
+          render();
+        } catch (err) {
+          toast(err.message);
+        } finally {
+          setBusy(false);
+        }
+      };
+    };
+  });
   document.querySelectorAll('[data-cat]').forEach((btn) => {
     btn.onclick = () => {
       state.categoryId = btn.dataset.cat;
@@ -1882,6 +3626,23 @@ function bindScreen() {
   document.getElementById('addSvc')?.addEventListener('click', addService);
   document.getElementById('markAllPresent')?.addEventListener('click', () => markAttendanceAll('Present'));
   document.getElementById('markAllHalf')?.addEventListener('click', () => markAttendanceAll('Half day'));
+  document.getElementById('markAllAbsent')?.addEventListener('click', () => markAttendanceAll('Absent'));
+  document.getElementById('dayWorkType')?.addEventListener('change', (e) => {
+    state.attendanceAllType = e.target.value;
+  });
+  document.getElementById('applyDayTypeAll')?.addEventListener('click', applyDayTypeToAll);
+  document.querySelectorAll('[data-att-wt]').forEach((sel) => {
+    sel.onchange = async () => {
+      const id = Number(sel.dataset.attWt);
+      state.attendanceRowType = state.attendanceRowType || {};
+      state.attendanceRowType[id] = sel.value;
+      const a = state.attendance.find((x) => x.id === id);
+      // already marked for this date → save the new day type straight away
+      if (a && a.dayDetail) {
+        await markOneAttendance(id, a.today, { hajiri: a.dayDetail.hajiri });
+      }
+    };
+  });
   document.getElementById('markSelfPresent')?.addEventListener('click', () => markOneAttendance(API.user.id, 'Present'));
   document.querySelectorAll('[data-att-self]').forEach((btn) => {
     btn.onclick = () => markOneAttendance(API.user.id, btn.dataset.attSelf);
@@ -1889,8 +3650,35 @@ function bindScreen() {
   document.querySelectorAll('[data-att]').forEach((btn) => {
     btn.onclick = () => markOneAttendance(Number(btn.dataset.att), btn.dataset.status);
   });
+  document.querySelectorAll('[data-att-detail]').forEach((btn) => {
+    btn.onclick = () => openAttendanceDetail(Number(btn.dataset.attDetail));
+  });
+  document.querySelectorAll('[data-att-cell]').forEach((cell) => {
+    cell.onclick = () => {
+      state.attendanceDate = cell.dataset.attDate;
+      state.attendanceMonth = String(cell.dataset.attDate).slice(0, 7);
+      openAttendanceDetail(Number(cell.dataset.attCell));
+    };
+  });
+  document.getElementById('attDate')?.addEventListener('change', async (e) => {
+    state.attendanceDate = e.target.value;
+    state.attendanceRowType = {};
+    state.attendanceMonth = String(e.target.value).slice(0, 7);
+    await loadAttendanceData();
+    render();
+  });
+  document.getElementById('attMonth')?.addEventListener('change', async (e) => {
+    state.attendanceMonth = e.target.value;
+    if (!String(state.attendanceDate || '').startsWith(e.target.value)) {
+      state.attendanceDate = `${e.target.value}-01`;
+    }
+    await loadAttendanceData();
+    render();
+  });
   document.getElementById('newQuote')?.addEventListener('click', () => {
     state.quoteLines = [];
+    state.quoteRooms = [];
+    state.quoteLineSearch = '';
     state.quoteMeta = defaultQuoteMeta();
     if (state.clients[0]) applyClientToMeta(state.clients[0].id);
     state.materialCategory = 'all';
@@ -1906,68 +3694,282 @@ function bindScreen() {
   document.getElementById('saveQuoteDraft')?.addEventListener('click', () => saveQuotation('Draft'));
   document.getElementById('printQuote')?.addEventListener('click', () => window.print());
   bindQuoteMetaFields();
-  document.getElementById('matSearch')?.addEventListener('input', (e) => {
-    state.materialQuery = e.target.value;
+  document.getElementById('boqLineSearch')?.addEventListener('input', (e) => {
+    state.quoteLineSearch = e.target.value;
+    state.quoteHitIndex = 0;
+    const box = document.getElementById('boqHitsBox');
+    if (box) box.innerHTML = boqHitsHtml();
+    bindBoqHitActions();
+  });
+  bindBoqHitActions();
+  document.querySelectorAll('[data-line-disc]').forEach((input) => {
+    input.onchange = () => {
+      const idx = Number(input.dataset.lineDisc);
+      state.quoteLines[idx].discountPct = Number(input.value) || 0;
+      rerenderQuoteLineFocus('data-line-disc', idx);
+    };
+  });
+  document.getElementById('clientListSearch')?.addEventListener('input', (e) => {
+    state.clientListQuery = e.target.value;
     render();
-    const input = document.getElementById('matSearch');
+    const el = document.getElementById('clientListSearch');
+    if (el) {
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    }
+  });
+  document.getElementById('exportClients')?.addEventListener('click', exportClientsExcel);
+  document.getElementById('importClientsBtn')?.addEventListener('click', () => {
+    document.getElementById('clientImportFile')?.click();
+  });
+  document.getElementById('clientImportFile')?.addEventListener('change', (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (file) importClientsFile(file);
+  });
+  document.querySelectorAll('[data-client-gallery]').forEach((btn) => {
+    btn.onclick = () => {
+      const c = findClient(btn.dataset.clientGallery);
+      if (window.DKExtras) DKExtras.openWorkGallery({ clientId: c?.id, title: c ? `${c.name} · work gallery` : 'Work gallery' });
+    };
+  });
+  document.getElementById('addManagerBtn')?.addEventListener('click', () => openManagerSheet());
+  document.querySelectorAll('[data-edit-manager]').forEach((btn) => {
+    btn.onclick = () => {
+      const p = (state.people || []).find((x) => String(x.id) === String(btn.dataset.editManager));
+      if (p) openManagerSheet(p);
+    };
+  });
+  document.querySelectorAll('[data-demote-manager]').forEach((btn) => {
+    btn.onclick = async () => {
+      if (!confirm('Change this manager to a field partner?')) return;
+      try {
+        await API.patch(`/people/${btn.dataset.demoteManager}`, { role: 'resource' });
+        toast('Now a partner');
+        const list = await API.get('/people');
+        state.people = list.people || [];
+        render();
+      } catch (err) {
+        toast(err.message);
+      }
+    };
+  });
+  document.getElementById('promoteManagerBtn')?.addEventListener('click', async () => {
+    const id = document.getElementById('promoteManagerSel')?.value;
+    if (!id) return toast('Select a partner');
+    const p = (state.people || []).find((x) => String(x.id) === String(id));
+    if (!p?.phone) {
+      openManagerSheet({ ...(p || {}), id });
+      return;
+    }
+    try {
+      await API.patch(`/people/${id}`, { role: 'manager' });
+      toast('Promoted to manager');
+      const list = await API.get('/people');
+      state.people = list.people || [];
+      render();
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+  document.querySelectorAll('[data-client-copy]').forEach((btn) => {
+    btn.onclick = () => copyClientCard(btn.dataset.clientCopy);
+  });
+  document.querySelectorAll('[data-client-share]').forEach((btn) => {
+    btn.onclick = () => shareClientCard(btn.dataset.clientShare);
+  });
+  document.querySelectorAll('[data-att-hide]').forEach((btn) => {
+    btn.onclick = () => setPartnerAttendanceHidden(btn.dataset.attHide, true);
+  });
+  document.getElementById('unhidePartner')?.addEventListener('change', (e) => {
+    if (e.target.value) setPartnerAttendanceHidden(e.target.value, false);
+  });
+  document.getElementById('splitHajiriBtn')?.addEventListener('click', distributeHajiri);
+  document.getElementById('markTaAll')?.addEventListener('click', markTaAllPresent);
+  document.querySelectorAll('[data-att-ta]').forEach((btn) => {
+    btn.onclick = () => togglePartnerTa(btn.dataset.attTa);
+  });
+  document.querySelectorAll('[data-save-pay]').forEach((btn) => {
+    btn.onclick = () => savePartnerPay(btn.dataset.savePay);
+  });
+  document.querySelectorAll('[data-kyc-docs]').forEach((btn) => {
+    btn.onclick = () => openKycSheet(btn.dataset.kycDocs);
+  });
+  document.querySelectorAll('[data-dept-id]').forEach((sel) => {
+    sel.onchange = () => savePartnerPay(sel.dataset.deptId);
+  });
+  document.querySelectorAll('[data-ticket-att]').forEach((btn) => {
+    btn.onclick = () => {
+      const t = state.tickets.find((x) => String(x.id) === String(btn.dataset.ticketAtt));
+      openQuickAttendance({ siteLabel: t?.client || t?.siteName || '', hint: t ? `${t.code} · ${t.title}` : 'Ticket' });
+    };
+  });
+  document.querySelectorAll('[data-client-att]').forEach((btn) => {
+    btn.onclick = () => {
+      const c = findClient(btn.dataset.clientAtt);
+      openQuickAttendance({ siteLabel: c ? `${c.name}${c.location ? ' · ' + c.location : ''}` : '', hint: 'Client site' });
+    };
+  });
+  document.querySelectorAll('[data-complaint-att]').forEach((btn) => {
+    btn.onclick = () => {
+      const c = (state.complaints || []).find((x) => String(x.id) === String(btn.dataset.complaintAtt));
+      openQuickAttendance({
+        siteLabel: c?.customerName || '',
+        hint: c ? `${c.code} · ${c.subject}` : 'Complaint'
+      });
+    };
+  });
+  document.getElementById('quoteCatSearch')?.addEventListener('input', (e) => {
+    state.quoteCatQuery = e.target.value;
+    render();
+    const input = document.getElementById('quoteCatSearch');
     if (input) {
       input.focus();
       input.setSelectionRange(input.value.length, input.value.length);
     }
   });
-  document.querySelectorAll('[data-mat-cat]').forEach((btn) => {
+  document.querySelectorAll('[data-qcat]').forEach((btn) => {
     btn.onclick = () => {
-      state.materialCategory = btn.dataset.matCat;
+      state.quoteCatFilter = btn.dataset.qcat;
       render();
     };
   });
-  document.querySelectorAll('[data-mat-color]').forEach((btn) => {
-    btn.onclick = () => {
-      state.materialColor = btn.dataset.matColor;
-      render();
-    };
+  bindBoqHitActions();
+  document.getElementById('addBlankBoqLine')?.addEventListener('click', () => {
+    state.quoteLines.push({
+      materialId: null,
+      sku: '',
+      category: state.quoteMeta.pricingMode === 'without_material' ? 'Labour' : 'Custom',
+      description: '',
+      specs: '',
+      unit: 'Nos',
+      qty: 1,
+      rate: 0,
+      gstPct: Number(state.quoteMeta.defaultGstPct != null ? state.quoteMeta.defaultGstPct : 18),
+      hsn: '998719',
+      discountPct: 0
+    });
+    render();
+    const idx = state.quoteLines.length - 1;
+    const el = document.querySelector(`[data-line-desc="${idx}"]`);
+    if (el) el.focus();
   });
-  document.querySelectorAll('[data-add-mat]').forEach((btn) => {
-    btn.onclick = () => {
-      const mat = state.materials.find((m) => String(m.id) === btn.dataset.addMat);
-      if (!mat) return;
-      const existing = state.quoteLines.find((l) => l.materialId === mat.id);
-      if (existing) existing.qty = Number(existing.qty) + 1;
-      else {
-        state.quoteLines.push({
-          materialId: mat.id,
-          sku: mat.sku,
-          category: mat.category,
-          description: mat.name,
-          specs: [mat.colorName, mat.barcode, mat.description].filter(Boolean).join(' · '),
-          unit: mat.unit,
-          qty: 1,
-          rate: mat.rate,
-          gstPct: mat.gstPct || 18,
-          hsn: '',
-          colorName: mat.colorName,
-          barcode: mat.barcode
-        });
-      }
-      toast(`Added ${mat.name}`);
-      render();
-    };
+  document.getElementById('addQuoteRoom')?.addEventListener('click', () => {
+    state.quoteRooms.push({
+      roomName: '',
+      pointType: 'Electrical point',
+      pointCount: 1,
+      ratePerPoint: 0,
+      notes: ''
+    });
+    render();
+    const idx = state.quoteRooms.length - 1;
+    const el = document.querySelector(`[data-room-name="${idx}"]`);
+    if (el) el.focus();
   });
+  const rerenderQuoteLineFocus = (selector, idx) => {
+    render();
+    const el = document.querySelector(`[${selector}="${idx}"]`);
+    if (el) {
+      el.focus();
+      if (typeof el.select === 'function') el.select();
+    }
+  };
   document.querySelectorAll('[data-line-qty]').forEach((input) => {
     input.onchange = () => {
-      state.quoteLines[Number(input.dataset.lineQty)].qty = Number(input.value) || 1;
-      render();
+      const idx = Number(input.dataset.lineQty);
+      state.quoteLines[idx].qty = Number(input.value) || 1;
+      rerenderQuoteLineFocus('data-line-qty', idx);
     };
   });
   document.querySelectorAll('[data-line-rate]').forEach((input) => {
     input.onchange = () => {
-      state.quoteLines[Number(input.dataset.lineRate)].rate = Number(input.value) || 0;
-      render();
+      const idx = Number(input.dataset.lineRate);
+      state.quoteLines[idx].rate = Number(input.value) || 0;
+      rerenderQuoteLineFocus('data-line-rate', idx);
     };
   });
   document.querySelectorAll('[data-line-gst]').forEach((input) => {
     input.onchange = () => {
-      state.quoteLines[Number(input.dataset.lineGst)].gstPct = Number(input.value) || 18;
+      const idx = Number(input.dataset.lineGst);
+      const n = Number(input.value) === 0 ? 0 : 18;
+      state.quoteLines[idx].gstPct = n;
+      rerenderQuoteLineFocus('data-line-gst', idx);
+    };
+  });
+  document.getElementById('qm-clientSearch')?.addEventListener('input', (e) => {
+    state.clientSearch = e.target.value;
+    const keep = e.target.value;
+    render();
+    const input = document.getElementById('qm-clientSearch');
+    if (input) {
+      input.focus();
+      input.value = keep;
+      input.setSelectionRange(keep.length, keep.length);
+    }
+  });
+  document.querySelectorAll('[data-line-desc]').forEach((input) => {
+    input.onchange = () => {
+      state.quoteLines[Number(input.dataset.lineDesc)].description = input.value;
+    };
+  });
+  document.querySelectorAll('[data-line-unit]').forEach((input) => {
+    input.onchange = () => {
+      state.quoteLines[Number(input.dataset.lineUnit)].unit = input.value || 'Nos';
+    };
+  });
+  document.querySelectorAll('[data-room-name]').forEach((input) => {
+    input.onchange = () => {
+      state.quoteRooms[Number(input.dataset.roomName)].roomName = input.value;
+    };
+  });
+  document.querySelectorAll('[data-room-type]').forEach((input) => {
+    input.onchange = () => {
+      state.quoteRooms[Number(input.dataset.roomType)].pointType = input.value || 'Electrical point';
+    };
+  });
+  document.querySelectorAll('[data-room-notes]').forEach((input) => {
+    input.onchange = () => {
+      state.quoteRooms[Number(input.dataset.roomNotes)].notes = input.value;
+    };
+  });
+  document.querySelectorAll('[data-room-count]').forEach((input) => {
+    input.onchange = () => {
+      const idx = Number(input.dataset.roomCount);
+      state.quoteRooms[idx].pointCount = Number(input.value) || 0;
+      rerenderQuoteLineFocus('data-room-count', idx);
+    };
+  });
+  document.querySelectorAll('[data-room-rate]').forEach((input) => {
+    input.onchange = () => {
+      const idx = Number(input.dataset.roomRate);
+      state.quoteRooms[idx].ratePerPoint = Number(input.value) || 0;
+      rerenderQuoteLineFocus('data-room-rate', idx);
+    };
+  });
+  document.querySelectorAll('[data-room-del]').forEach((btn) => {
+    btn.onclick = () => {
+      state.quoteRooms.splice(Number(btn.dataset.roomDel), 1);
+      render();
+    };
+  });
+  document.getElementById('applyGstAllBtn')?.addEventListener('click', () => {
+    const gst = Number(state.quoteMeta.defaultGstPct) === 0 ? 0 : 18;
+    state.quoteMeta.defaultGstPct = gst;
+    state.quoteLines.forEach((l) => {
+      l.gstPct = gst;
+    });
+    toast(`GST ${gst}% applied to all lines`);
+    render();
+  });
+  document.querySelectorAll('[data-gst-preset]').forEach((btn) => {
+    btn.onclick = () => {
+      const gst = Number(btn.dataset.gstPreset) === 0 ? 0 : 18;
+      state.quoteMeta.defaultGstPct = gst;
+      state.quoteLines.forEach((l) => {
+        l.gstPct = gst;
+      });
+      toast(`GST ${gst}% on all lines`);
       render();
     };
   });
@@ -2010,6 +4012,31 @@ function bindScreen() {
         render();
       } catch (err) {
         toast(err.message);
+      }
+    };
+  });
+  document.getElementById('uploadQuoteFileBtn')?.addEventListener('click', () => openQuoteUploadSheet());
+  document.getElementById('uploadQuoteFileBtn2')?.addEventListener('click', () => openQuoteUploadSheet());
+  document.getElementById('uploadQuoteFileBtn3')?.addEventListener('click', () => openQuoteUploadSheet());
+  document.querySelectorAll('[data-quote-file-view]').forEach((btn) => {
+    btn.onclick = () => viewQuoteFile(btn.dataset.quoteFileView);
+  });
+  document.querySelectorAll('[data-quote-file-del]').forEach((btn) => {
+    btn.onclick = async () => {
+      const q = state.quoteDetail;
+      if (!q?.id) return;
+      if (!confirm('Delete this uploaded file?')) return;
+      try {
+        setBusy(true, 'Deleting…');
+        await API.del(`/quotations/${q.id}/files/${btn.dataset.quoteFileDel}`);
+        const fresh = await API.get(`/quotations/${q.id}`);
+        state.quoteDetail = fresh.quotation;
+        toast('File deleted');
+        render();
+      } catch (err) {
+        toast(err.message);
+      } finally {
+        setBusy(false);
       }
     };
   });
@@ -2081,26 +4108,7 @@ function bindScreen() {
     toast(r.flushed ? `Synced ${r.flushed}` : 'Nothing to sync');
   });
   document.getElementById('changePassBtn')?.addEventListener('click', () => {
-    openSheet(`
-      <h2>Change password</h2>
-      <form id="passForm">
-        ${API.user.mustChangePassword ? '' : '<label>Current password<input name="currentPassword" type="password" required /></label>'}
-        <label>New password<input name="newPassword" type="password" minlength="6" required /></label>
-        <button class="btn-primary" type="submit" style="width:100%">Save password</button>
-      </form>`);
-    document.getElementById('passForm').onsubmit = async (e) => {
-      e.preventDefault();
-      const fd = new FormData(e.target);
-      await API.post('/auth/change-password', {
-        currentPassword: fd.get('currentPassword') || undefined,
-        newPassword: fd.get('newPassword')
-      });
-      API.user.mustChangePassword = false;
-      localStorage.setItem('deepkamal.user', JSON.stringify(API.user));
-      closeSheet();
-      toast('Password updated');
-      render();
-    };
+    openChangePasswordSheet();
   });
   document.getElementById('setPinBtn')?.addEventListener('click', () => {
     openSheet(`
@@ -2147,13 +4155,38 @@ function bindScreen() {
   document.querySelectorAll('[data-ticket-chat]').forEach((btn) => {
     btn.onclick = () => DKField.openTicketChat(Number(btn.dataset.ticketChat));
   });
-  document.getElementById('printGstQuote')?.addEventListener('click', async () => {
-    try {
-      const q = state.quoteDetail;
-      await DKField.sharePrint('quotation', q.id, q.contactPhone || q.contact_phone);
-    } catch (err) {
-      toast(err.message);
-    }
+  document.getElementById('printGstQuote')?.addEventListener('click', () => {
+    if (state.quoteDetail?.id) openQuoteShareSheet(state.quoteDetail.id);
+  });
+  document.getElementById('printGstQuote2')?.addEventListener('click', () => {
+    if (state.quoteDetail?.id) openQuoteShareSheet(state.quoteDetail.id);
+  });
+  document.getElementById('requestQuoteRevision')?.addEventListener('click', () => {
+    if (state.quoteDetail?.id) openRevisionSheet(state.quoteDetail.id);
+  });
+  document.querySelectorAll('[data-qfilter]').forEach((btn) => {
+    btn.onclick = () => {
+      state.quoteFilter = btn.dataset.qfilter;
+      render();
+    };
+  });
+  document.querySelectorAll('[data-quote-act]').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      setQuoteDecision(btn.dataset.qid, btn.dataset.quoteAct);
+    };
+  });
+  document.querySelectorAll('[data-quote-rev]').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      openRevisionSheet(btn.dataset.quoteRev);
+    };
+  });
+  document.querySelectorAll('[data-quote-share]').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      openQuoteShareSheet(btn.dataset.quoteShare);
+    };
   });
   document.getElementById('dbExportSb')?.addEventListener('click', () => {
     toast('Run on server: npm run db:export-supabase');
@@ -2226,8 +4259,13 @@ function bindQuoteMetaFields() {
     'validUntil',
     'placeOfSupply',
     'gstMode',
+    'pricingMode',
+    'drawingNotes',
     'discountPct',
+    'defaultGstPct',
+    'advanceMode',
     'firstPaymentPct',
+    'firstPaymentAmount',
     'paymentTerms',
     'deliveryTerms',
     'warrantyTerms',
@@ -2244,24 +4282,65 @@ function bindQuoteMetaFields() {
         render();
         return;
       }
+      if (key === 'pricingMode') {
+        state.quoteMeta.pricingMode = el.value;
+        state.quoteLineSearch = '';
+        render();
+        return;
+      }
       state.quoteMeta[key] = el.type === 'number' ? Number(el.value) : el.value;
-      if (key === 'discountPct' || key === 'firstPaymentPct' || key === 'gstMode') render();
+      if (
+        key === 'discountPct' ||
+        key === 'firstPaymentPct' ||
+        key === 'firstPaymentAmount' ||
+        key === 'advanceMode' ||
+        key === 'gstMode' ||
+        key === 'defaultGstPct'
+      ) {
+        if (key === 'advanceMode') {
+          if (el.value === 'full') state.quoteMeta.firstPaymentPct = 100;
+          if (el.value === 'amount' && !(Number(state.quoteMeta.firstPaymentAmount) > 0)) {
+            const g = quoteMath().grand;
+            const pct = Number(state.quoteMeta.firstPaymentPct) || 40;
+            state.quoteMeta.firstPaymentAmount = Math.round(g * pct * 0.01 * 100) / 100;
+          }
+        }
+        render();
+        if (key === 'firstPaymentPct' || key === 'firstPaymentAmount') {
+          const again = document.getElementById(`qm-${key}`);
+          if (again) {
+            again.focus();
+            if (typeof again.select === 'function') again.select();
+          }
+        }
+      }
     });
   });
+}
+
+function clientSelectOptions(selectedId) {
+  return `<option value="">Walk-in / none</option>${state.clients
+    .map((c) => `<option value="${c.id}" ${String(c.id) === String(selectedId) ? 'selected' : ''}>${esc(c.name)}${c.phone ? ' · ' + esc(c.phone) : ''}</option>`)
+    .join('')}`;
 }
 
 function createTicket() {
   openSheet(`
     <h2>New ticket</h2>
-    <form id="ticketForm">
+    <form id="ticketForm" class="login-form">
       <label>Issue / fault<input name="title" required placeholder="e.g. Hydrant pressure drop at terrace" /></label>
       <label>Detailed description<textarea name="description" placeholder="Symptoms, location on site, safety risk, access notes"></textarea></label>
       <label>Client
-        <select name="clientId">
-          <option value="">Walk-in / none</option>
-          ${state.clients.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}
-        </select>
+        <select name="clientId" id="ticketClientId">${clientSelectOptions('')}</select>
       </label>
+      <button class="btn-secondary" type="button" id="ticketNewClientBtn">+ Add new client</button>
+      <div id="ticketNewClientBox" hidden class="nested-box">
+        <label>Client name<input id="tnc-name" placeholder="Company / person" /></label>
+        <label>Phone<input id="tnc-phone" inputmode="numeric" maxlength="10" placeholder="10-digit mobile" /></label>
+        <label>City<input id="tnc-location" placeholder="City" /></label>
+        <label>Address<input id="tnc-address" placeholder="Site address" /></label>
+        <button class="btn-primary" type="button" id="ticketSaveNewClient">Save client &amp; select</button>
+      </div>
       <label>People required on work
         <select name="crewRequired">${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}">${n}</option>`).join('')}</select>
       </label>
@@ -2277,6 +4356,37 @@ function createTicket() {
       <button class="btn-primary" type="submit" style="width:100%">Save ticket</button>
     </form>
   `);
+  document.getElementById('ticketNewClientBtn').onclick = () => {
+    const box = document.getElementById('ticketNewClientBox');
+    box.hidden = !box.hidden;
+    if (!box.hidden) document.getElementById('tnc-name')?.focus();
+  };
+  document.getElementById('ticketSaveNewClient').onclick = async () => {
+    const name = document.getElementById('tnc-name')?.value?.trim();
+    if (!name) return toast('Client name is required');
+    try {
+      setBusy(true, 'Saving client…');
+      const data = await API.post('/clients', {
+        name,
+        phone: document.getElementById('tnc-phone')?.value || '',
+        location: document.getElementById('tnc-location')?.value || '',
+        address: document.getElementById('tnc-address')?.value || '',
+        siteName: 'Main site',
+        sitesCount: 1
+      });
+      if (data.client) {
+        state.clients = [data.client, ...state.clients.filter((c) => String(c.id) !== String(data.client.id))];
+        const sel = document.getElementById('ticketClientId');
+        if (sel) sel.innerHTML = clientSelectOptions(data.client.id);
+        document.getElementById('ticketNewClientBox').hidden = true;
+        toast(`Client ${data.client.name} added`);
+      }
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
   document.getElementById('ticketForm').onsubmit = async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
@@ -2525,6 +4635,401 @@ async function completeJob(ticketId) {
   };
 }
 
+function bindBoqHitActions() {
+  document.querySelectorAll('[data-boq-add-mat]').forEach((btn) => {
+    btn.onclick = () => {
+      const catList = document.querySelector('.quote-catalog .mat-list');
+      const scroll = catList ? catList.scrollTop : 0;
+      const mat = state.materials.find((m) => String(m.id) === btn.dataset.boqAddMat);
+      addMaterialToQuote(mat);
+      render();
+      const newList = document.querySelector('.quote-catalog .mat-list');
+      if (newList) newList.scrollTop = scroll;
+      const search = document.getElementById('boqLineSearch');
+      if (search) search.focus();
+    };
+  });
+  document.getElementById('boqAddNewProduct')?.addEventListener('click', () => {
+    openNewProductSheet(state.quoteLineSearch || '');
+  });
+}
+
+function openNewProductSheet(presetName) {
+  const cats = (state.materialCategories || []).map((c) => c.name);
+  openSheet(`
+    <h2>Add new product</h2>
+    <p class="meta">Saved to the materials list and added to this BOQ</p>
+    <form id="newProductForm" class="login-form">
+      <label>Name<input name="name" required value="${esc(presetName || '')}" /></label>
+      <label>Category
+        <input name="category" list="np-cats" value="${esc(cats[0] || 'PIPE')}" required />
+        <datalist id="np-cats">${cats.map((c) => `<option value="${esc(c)}"></option>`).join('')}</datalist>
+      </label>
+      <label>Unit
+        <select name="unit">${unitOptions('Pcs')}</select>
+      </label>
+      <label>Rate ₹<input name="rate" type="number" min="0" step="0.01" value="0" /></label>
+      <label>GST %
+        <select name="gstPct"><option value="18">18</option><option value="0">0</option></select>
+      </label>
+      <button class="btn-primary" type="submit" style="width:100%">Save product &amp; add to BOQ</button>
+    </form>
+  `);
+  document.getElementById('newProductForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const name = String(fd.get('name') || '').trim();
+    if (!name) return toast('Name is required');
+    const sku = `DK-NW-${Date.now().toString(36).toUpperCase()}`;
+    try {
+      setBusy(true, 'Saving product…');
+      const data = await API.post('/materials', {
+        sku,
+        category: String(fd.get('category') || 'PIPE').trim(),
+        name,
+        unit: fd.get('unit') || 'Pcs',
+        rate: Number(fd.get('rate')) || 0,
+        gstPct: Number(fd.get('gstPct')) === 0 ? 0 : 18
+      });
+      if (data.material) {
+        state.materials = [data.material, ...state.materials.filter((m) => m.id !== data.material.id)];
+        addMaterialToQuote(data.material);
+      }
+      closeSheet();
+      toast(`${name} added to materials & BOQ`);
+      render();
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+}
+
+function clientCardText(c) {
+  return [
+    c.name,
+    c.contactPerson ? `Contact: ${c.contactPerson}` : '',
+    c.phone ? `Phone: ${c.phone}` : '',
+    c.email ? `Email: ${c.email}` : '',
+    c.gstin ? `GSTIN: ${c.gstin}` : '',
+    c.address || c.location ? `Address: ${c.address || c.location}` : ''
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+function findClient(id) {
+  return (state.clients || []).find((c) => String(c.id) === String(id));
+}
+
+async function copyClientCard(id) {
+  const c = findClient(id);
+  if (!c) return;
+  try {
+    await navigator.clipboard.writeText(clientCardText(c));
+    toast('Client details copied');
+  } catch {
+    toast('Could not copy');
+  }
+}
+
+async function shareClientCard(id) {
+  const c = findClient(id);
+  if (!c) return;
+  const text = clientCardText(c);
+  try {
+    if (navigator.share) {
+      await navigator.share({ title: c.name, text });
+      return;
+    }
+  } catch {
+    /* fall through */
+  }
+  const url = `https://wa.me/?text=${encodeURIComponent(text)}`;
+  window.open(url, '_blank', 'noopener');
+}
+
+function xmlEsc(s) {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function exportClientsExcel() {
+  const headers = ['Name', 'ContactPerson', 'Phone', 'Email', 'GSTIN', 'City', 'Address', 'BillingMode', 'AMC'];
+  const rows = (state.clients || []).map((c) => [
+    c.name,
+    c.contactPerson || '',
+    c.phone || '',
+    c.email || '',
+    c.gstin || '',
+    c.location || '',
+    c.address || '',
+    c.billingMode || 'standard',
+    c.amcStatus || ''
+  ]);
+  const cell = (v) => `<Cell><Data ss:Type="String">${xmlEsc(v)}</Data></Cell>`;
+  const xml = `<?xml version="1.0"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+<Worksheet ss:Name="Clients"><Table>
+<Row>${headers.map(cell).join('')}</Row>
+${rows.map((r) => `<Row>${r.map(cell).join('')}</Row>`).join('\n')}
+</Table></Worksheet></Workbook>`;
+  const blob = new Blob([xml], { type: 'application/vnd.ms-excel' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `DeepKamal-clients-${new Date().toISOString().slice(0, 10)}.xls`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  toast('Excel downloaded');
+}
+
+function parseCsvText(text) {
+  const lines = String(text || '').replace(/^\ufeff/, '').split(/\r?\n/).filter((l) => l.trim());
+  if (!lines.length) return [];
+  const split = (line) => {
+    const out = [];
+    let cur = '';
+    let q = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (q && line[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else q = !q;
+      } else if ((ch === ',' || ch === '\t') && !q) {
+        out.push(cur);
+        cur = '';
+      } else cur += ch;
+    }
+    out.push(cur);
+    return out;
+  };
+  const headers = split(lines[0]).map((h) => h.trim());
+  return lines.slice(1).map((line) => {
+    const cells = split(line);
+    const row = {};
+    headers.forEach((h, i) => {
+      row[h] = cells[i] || '';
+    });
+    return row;
+  });
+}
+
+async function ensureXlsxLib() {
+  if (window.XLSX) return window.XLSX;
+  await new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
+    s.onload = resolve;
+    s.onerror = () => reject(new Error('Could not load Excel reader'));
+    document.head.appendChild(s);
+  });
+  return window.XLSX;
+}
+
+async function importClientsFile(file) {
+  try {
+    setBusy(true, 'Reading Excel…');
+    const name = String(file.name || '').toLowerCase();
+    let rows = [];
+    if (name.endsWith('.csv') || name.endsWith('.txt')) {
+      rows = parseCsvText(await file.text());
+    } else if (name.endsWith('.xls') && !name.endsWith('.xlsx')) {
+      const text = await file.text();
+      if (text.includes('<Workbook') || text.includes('<Table')) {
+        const parser = new DOMParser();
+        const doc = parser.parseFromString(text, 'text/xml');
+        const tableRows = [...doc.getElementsByTagName('Row')];
+        if (!tableRows.length) throw new Error('No rows in Excel file');
+        const cellText = (row) =>
+          [...row.getElementsByTagName('Cell')].map((c) => (c.textContent || '').trim());
+        const headers = cellText(tableRows[0]);
+        rows = tableRows.slice(1).map((r) => {
+          const cells = cellText(r);
+          const o = {};
+          headers.forEach((h, i) => {
+            o[h] = cells[i] || '';
+          });
+          return o;
+        });
+      } else {
+        const XLSX = await ensureXlsxLib();
+        const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+        rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]] || {}, { defval: '' });
+      }
+    } else {
+      const XLSX = await ensureXlsxLib();
+      const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+      rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]] || {}, { defval: '' });
+    }
+    if (!rows.length) return toast('No data rows found');
+    const data = await API.post('/clients/import', { rows });
+    toast(`Imported ${data.created} new, updated ${data.updated}`);
+    await loadAll();
+    render();
+  } catch (err) {
+    toast(err.message || 'Import failed');
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function setPartnerAttendanceHidden(userId, hidden) {
+  try {
+    await API.post('/attendance/visibility', { userId: Number(userId), hidden: Boolean(hidden) });
+    toast(hidden ? 'Partner hidden from attendance' : 'Partner unhidden');
+    await loadAttendanceData();
+    render();
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+function formFields(form) {
+  return [...form.querySelectorAll('input, select, textarea, button[type="submit"]')].filter(
+    (el) => !el.disabled && el.type !== 'hidden' && el.offsetParent !== null
+  );
+}
+
+function advanceFormEnter(e) {
+  const form = e.target.closest('form');
+  if (!form) return false;
+  if (e.target.tagName === 'TEXTAREA') return false;
+  if (e.target.type === 'submit' || e.target.tagName === 'BUTTON') return false;
+  e.preventDefault();
+  const fields = formFields(form);
+  const i = fields.indexOf(e.target);
+  const next = fields[i + 1];
+  if (next) {
+    if (next.tagName === 'BUTTON' || next.type === 'submit') next.click();
+    else next.focus();
+    return true;
+  }
+  form.requestSubmit?.() || form.querySelector('[type="submit"]')?.click();
+  return true;
+}
+
+function handleAppEscape() {
+  const popup = document.getElementById('opsPopup');
+  if (popup && !popup.hidden) {
+    dismissOpsPopup();
+    return;
+  }
+  const sheet = document.getElementById('sheet');
+  if (sheet && !sheet.hidden) {
+    const nested = document.getElementById('ticketNewClientBox');
+    if (nested && !nested.hidden) {
+      nested.hidden = true;
+      return;
+    }
+    closeSheet();
+    return;
+  }
+  if (state.quoteLineSearch) {
+    state.quoteLineSearch = '';
+    const box = document.getElementById('boqHitsBox');
+    const input = document.getElementById('boqLineSearch');
+    if (input) input.value = '';
+    if (box) box.innerHTML = '';
+    return;
+  }
+  if (state.clientListQuery && state.view === 'clients') {
+    state.clientListQuery = '';
+    render();
+    return;
+  }
+  goBack();
+}
+
+function handleAppEnter(e) {
+  if (e.target.tagName === 'TEXTAREA') return;
+  const boq = document.getElementById('boqLineSearch');
+  if (e.target === boq) {
+    e.preventDefault();
+    const hits = boqSearchHits();
+    if (hits.length) {
+      const idx = Math.max(0, Math.min(state.quoteHitIndex || 0, hits.length - 1));
+      addMaterialToQuote(hits[idx]);
+      render();
+      document.getElementById('boqLineSearch')?.focus();
+      return;
+    }
+    if (String(state.quoteLineSearch || '').trim()) {
+      openNewProductSheet(state.quoteLineSearch);
+    }
+    return;
+  }
+  if (e.target.id === 'quoteCatSearch') {
+    e.preventDefault();
+    const q = String(state.quoteCatQuery || '').trim().toLowerCase();
+    const catActive = state.quoteCatFilter || 'all';
+    const item = state.materials.find(
+      (x) =>
+        (catActive === 'all' || x.category === catActive) &&
+        (!q ||
+          String(x.name || '').toLowerCase().includes(q) ||
+          String(x.sku || '').toLowerCase().includes(q))
+    );
+    if (item) {
+      addMaterialToQuote(item);
+      render();
+    }
+    return;
+  }
+  if (e.target.closest('#sheet') && e.target.closest('form')) {
+    advanceFormEnter(e);
+    return;
+  }
+  const scope = e.target.closest('.quote-cart') || e.target.closest('#screen .panel');
+  if (scope && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT')) {
+    const formLike = scope;
+    const fields = [...formLike.querySelectorAll('input, select, textarea, button.btn-primary')].filter(
+      (el) => !el.disabled && el.type !== 'hidden' && el.offsetParent !== null
+    );
+    const i = fields.indexOf(e.target);
+    const next = fields[i + 1];
+    if (next) {
+      e.preventDefault();
+      next.focus();
+    }
+  }
+}
+
+if (!window.__dkKeysBound) {
+  window.__dkKeysBound = true;
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (!document.body.classList.contains('in-app')) return;
+      e.preventDefault();
+      handleAppEscape();
+      return;
+    }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      const boq = document.getElementById('boqLineSearch');
+      if (e.target === boq) {
+        const hits = boqSearchHits();
+        if (!hits.length) return;
+        e.preventDefault();
+        const dir = e.key === 'ArrowDown' ? 1 : -1;
+        state.quoteHitIndex = Math.max(0, Math.min(hits.length - 1, (state.quoteHitIndex || 0) + dir));
+        const box = document.getElementById('boqHitsBox');
+        if (box) box.innerHTML = boqHitsHtml();
+        bindBoqHitActions();
+      }
+      return;
+    }
+    if (e.key === 'Enter' && !e.isComposing) {
+      if (!document.body.classList.contains('in-app')) return;
+      handleAppEnter(e);
+    }
+  });
+}
+
 function addClient() {
   openSheet(`
     <h2>Add client</h2>
@@ -2543,7 +5048,7 @@ function addClient() {
   document.getElementById('clientForm').onsubmit = async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
-    await API.post('/clients', {
+    const data = await API.post('/clients', {
       name: fd.get('name'),
       location: fd.get('location'),
       address: fd.get('address'),
@@ -2556,7 +5061,11 @@ function addClient() {
     });
     closeSheet();
     toast('Client saved');
-    await loadAll();
+    if (data?.client) {
+      state.clients = [data.client, ...state.clients.filter((c) => String(c.id) !== String(data.client.id))];
+    } else {
+      await loadAll();
+    }
     render();
   };
 }
@@ -2586,38 +5095,571 @@ function addService() {
   };
 }
 
-async function markOneAttendance(userId, status) {
-  try {
-    const workType = document.getElementById('dayWorkType')?.value || 'daily_wage';
-    const data = await API.post('/attendance', {
-      userId: Number(userId) || API.user.id,
-      status,
-      workType
-    });
-    toast(`Attendance: ${status} · ${workType === 'contract' ? 'contract' : 'daily wage'}`);
-    await loadAll();
-    render();
-  } catch (err) {
-    toast(err.message || 'Could not save attendance');
-  }
+function openManagerSheet(person) {
+  const p = person || {};
+  openSheet(`
+    <h2>${p.id ? 'Edit manager' : 'Add manager'}</h2>
+    <p class="meta">Managers sign in at /manager with mobile + password.</p>
+    <form id="managerForm">
+      <label>Name<input name="name" required value="${esc(p.name || '')}" /></label>
+      <label>Mobile (10 digits)<input name="phone" required inputmode="numeric" value="${esc(p.phone || '')}" /></label>
+      <label>Password${p.id ? ' (leave blank to keep)' : ''}<input name="password" ${p.id ? '' : 'required'} type="password" autocomplete="new-password" /></label>
+      <button class="btn-primary" type="submit" style="width:100%">${p.id ? 'Save manager' : 'Create manager'}</button>
+    </form>`);
+  document.getElementById('managerForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const body = {
+      name: fd.get('name'),
+      phone: fd.get('phone'),
+      role: 'manager'
+    };
+    const password = String(fd.get('password') || '');
+    if (password) body.password = password;
+    try {
+      if (p.id) await API.patch(`/people/${p.id}`, body);
+      else {
+        if (!password) return toast('Password is required');
+        await API.post('/people', body);
+      }
+      closeSheet();
+      toast(p.id ? 'Manager updated' : 'Manager added');
+      const list = await API.get('/people');
+      state.people = list.people || [];
+      render();
+    } catch (err) {
+      toast(err.message);
+    }
+  };
 }
 
-async function markAttendanceAll(status = 'Present') {
+async function savePartnerPay(id) {
+  const wageEl = document.querySelector(`[data-salary-id="${id}"]`);
+  const taEl = document.querySelector(`[data-ta-id="${id}"]`);
+  const deptEl = document.querySelector(`[data-dept-id="${id}"]`);
   try {
-    const workType = document.getElementById('dayWorkType')?.value || 'daily_wage';
-    const data = await API.post('/attendance', { markAll: true, status, workType });
-    toast(`Marked ${data.marked} partners · ${status}`);
-    await loadAll();
+    const data = await API.patch(`/people/${id}/payroll`, {
+      dailyWage: wageEl ? Number(wageEl.value) : undefined,
+      taRate: taEl ? Number(taEl.value) : undefined,
+      department: deptEl ? deptEl.value : undefined
+    });
+    if (data.person) {
+      const i = state.people.findIndex((p) => String(p.id) === String(id));
+      if (i >= 0) state.people[i] = { ...state.people[i], ...data.person };
+    }
+    toast('Salary / TA saved');
     render();
   } catch (err) {
     toast(err.message);
   }
 }
 
+async function openKycSheet(userId) {
+  const p = (state.people || []).find((x) => String(x.id) === String(userId)) || { id: userId, name: 'Partner' };
+  let docs = [];
+  try {
+    const data = await API.get(`/people/${userId}/documents`);
+    docs = data.documents || [];
+  } catch (err) {
+    toast(err.message);
+  }
+  const kinds = [
+    ['photo', 'Photo'],
+    ['aadhaar', 'Aadhaar'],
+    ['pan', 'PAN'],
+    ['bank', 'Bank / passbook'],
+    ['other', 'Other']
+  ];
+  openSheet(`
+    <h2>KYC / documents</h2>
+    <p class="meta">${esc(p.name)} · ${esc(p.department || p.team || '')} · ${badge(p.kyc?.status || '—')}</p>
+    <div class="list">${
+      docs.length
+        ? docs
+            .map(
+              (d) => `<div class="row"><div><strong>${esc(d.kind)}</strong><small>${esc(d.fileName || '')} · ${esc(String(d.createdAt || '').slice(0, 16))}</small></div>
+              <span class="job-actions">
+                <button type="button" class="btn-secondary" data-kyc-view="${d.id}">View</button>
+                ${API.user.role !== 'resource' ? `<button type="button" class="btn-secondary" data-kyc-del="${d.id}">Delete</button>` : ''}
+              </span></div>`
+            )
+            .join('')
+        : '<div class="empty"><h3>No documents yet</h3></div>'
+    }</div>
+    <form id="kycUploadForm" class="login-form" style="margin-top:14px">
+      <label>Document type
+        <select name="kind">${kinds.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>
+      </label>
+      <label>File (image or PDF)<input name="file" type="file" accept="image/*,application/pdf" required /></label>
+      ${
+        API.user.role !== 'resource'
+          ? `<label>KYC status
+        <select name="status">
+          <option value="Submitted">Submitted</option>
+          <option value="Verified">Verified</option>
+          <option value="Action required">Action required</option>
+        </select>
+      </label>`
+          : ''
+      }
+      <button class="btn-primary" type="submit" style="width:100%">Upload</button>
+    </form>
+  `);
+  document.querySelectorAll('[data-kyc-view]').forEach((btn) => {
+    btn.onclick = async () => {
+      try {
+        const data = await API.get(`/people/document/${btn.dataset.kycView}`);
+        const doc = data.document;
+        if (!doc?.data) return toast('No file data');
+        openFileViewer({
+          title: doc.kind || doc.fileName,
+          meta: doc.fileName || '',
+          data: doc.data,
+          mime: doc.mime,
+          fileName: doc.fileName || `${doc.kind || 'document'}.jpg`
+        });
+      } catch (err) {
+        toast(err.message);
+      }
+    };
+  });
+  document.querySelectorAll('[data-kyc-del]').forEach((btn) => {
+    btn.onclick = async () => {
+      if (!confirm('Delete this document?')) return;
+      await API.del(`/people/${userId}/documents/${btn.dataset.kycDel}`);
+      toast('Deleted');
+      openKycSheet(userId);
+    };
+  });
+  document.getElementById('kycUploadForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const file = fd.get('file');
+    if (!file || !file.size) return toast('Choose a file');
+    try {
+      setBusy(true, 'Uploading…');
+      let dataUrl;
+      if (String(file.type).startsWith('image/')) {
+        dataUrl = await compressImageFile(file, 1400, 0.72);
+      } else {
+        dataUrl = await new Promise((resolve, reject) => {
+          const r = new FileReader();
+          r.onload = () => resolve(r.result);
+          r.onerror = reject;
+          r.readAsDataURL(file);
+        });
+      }
+      await API.post(`/people/${userId}/documents`, {
+        kind: fd.get('kind'),
+        fileName: file.name,
+        mime: file.type,
+        data: dataUrl,
+        status: fd.get('status') || undefined
+      });
+      toast('Document uploaded');
+      const list = await API.get('/people');
+      state.people = list.people || state.people;
+      openKycSheet(userId);
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+}
+
+async function openQuickAttendance({ siteLabel, hint } = {}) {
+  if (API.user.role !== 'admin') return toast('Only owner can mark attendance');
+  if (!state.attendance?.length) {
+    try {
+      await loadAttendanceData();
+    } catch (err) {
+      return toast(err.message);
+    }
+  }
+  const visible = (state.attendance || []).filter((a) => !a.hiddenInAttendance);
+  const day = state.attendanceDate || new Date().toISOString().slice(0, 10);
+  openSheet(`
+    <h2>Mark attendance</h2>
+    <p class="meta">${esc(hint || '')} · TA is 1 per partner per day</p>
+    <form id="quickAttForm" class="login-form">
+      <label>Date<input name="date" type="date" value="${esc(day)}" /></label>
+      <label>Status
+        <select name="status">
+          <option value="Present">Present</option>
+          <option value="Half day">Half day</option>
+          <option value="Absent">Absent</option>
+        </select>
+      </label>
+      <label>Hajari units (split if several ticked)<input name="hajiri" type="number" min="0.5" step="0.5" value="1" /></label>
+      <label>Site / party<input name="siteLabel" value="${esc(siteLabel || '')}" /></label>
+      <label class="row" style="border:0"><span><input type="checkbox" name="taFlag" checked /> Travelling allowance (once per day)</span></label>
+      <div class="chips">${visible
+        .map(
+          (a) =>
+            `<label class="chip"><input type="checkbox" name="uids" value="${a.id}" /> ${esc(a.name)}</label>`
+        )
+        .join('')}</div>
+      <button class="btn-primary" type="submit" style="width:100%">Save attendance</button>
+    </form>
+  `);
+  document.getElementById('quickAttForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const ids = [...e.target.querySelectorAll('input[name="uids"]:checked')].map((el) => Number(el.value));
+    if (!ids.length) return toast('Select at least one partner');
+    const status = fd.get('status');
+    const date = fd.get('date');
+    const total = Number(fd.get('hajiri')) || 1;
+    const ta = Boolean(fd.get('taFlag'));
+    const site = fd.get('siteLabel') || '';
+    try {
+      setBusy(true, 'Saving…');
+      if (status === 'Present' && ids.length >= 1 && total >= 1) {
+        await API.post('/attendance/distribute', {
+          date,
+          totalHajiri: total,
+          userIds: ids,
+          taFlag: ta,
+          siteLabel: site
+        });
+      } else {
+        for (const id of ids) {
+          await API.post('/attendance', {
+            userId: id,
+            status,
+            date,
+            hajiri: status === 'Absent' ? 0 : total,
+            siteLabel: site,
+            taFlag: status === 'Absent' ? false : ta
+          });
+        }
+      }
+      closeSheet();
+      toast(`Attendance saved for ${ids.length}`);
+      await loadAttendanceData();
+      render();
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+}
+
+async function distributeHajiri() {
+  const ids = [...document.querySelectorAll('[data-split-id]:checked')].map((el) => Number(el.dataset.splitId));
+  const total = Number(document.getElementById('splitTotal')?.value);
+  if (!ids.length) return toast('Tick the partners who did the work');
+  if (!(total > 0)) return toast('Enter total hajari / work-days');
+  try {
+    const data = await API.post('/attendance/distribute', {
+      date: state.attendanceDate,
+      totalHajiri: total,
+      userIds: ids,
+      taFlag: document.getElementById('splitTa')?.value !== '0',
+      siteLabel: document.getElementById('splitSite')?.value || ''
+    });
+    toast(`Split ${data.totalHajiri} hajari across ${data.partners}`);
+    await loadAttendanceData();
+    render();
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+async function togglePartnerTa(userId) {
+  const a = state.attendance.find((x) => String(x.id) === String(userId));
+  if (!a) return;
+  const on = !(a.dayDetail && a.dayDetail.taFlag);
+  const status = a.today && a.today !== 'Absent' ? a.today : 'Present';
+  await markOneAttendance(userId, status, {
+    hajiri: a.dayDetail?.hajiri != null ? a.dayDetail.hajiri : 1,
+    taFlag: on
+  });
+}
+
+async function markTaAllPresent() {
+  const marked = (state.attendance || []).filter((a) => !a.hiddenInAttendance && (a.today === 'Present' || a.today === 'Half day'));
+  for (const a of marked) {
+    await API.post('/attendance', {
+      userId: a.id,
+      status: a.today,
+      date: state.attendanceDate,
+      hajiri: a.dayDetail?.hajiri,
+      taFlag: true
+    });
+  }
+  toast(`TA on for ${marked.length}`);
+  await loadAttendanceData();
+  render();
+}
+
+function opsAlertSnapshot() {
+  const tickets = (state.tickets || []).filter((t) => t.status === 'Unassigned' || t.status === 'Assigned');
+  const complaints = (state.complaints || []).filter((c) => c.status === 'Open' || c.status === 'In progress');
+  return {
+    tickets: tickets.length,
+    complaints: complaints.length,
+    ticketCodes: tickets.slice(0, 5).map((t) => t.code).join(', '),
+    complaintCodes: complaints.slice(0, 5).map((c) => c.code).join(', ')
+  };
+}
+
+function maybeShowOpsPopup(force) {
+  if (!['admin', 'manager'].includes(API.user?.role)) return;
+  const snap = opsAlertSnapshot();
+  if (!snap.tickets && !snap.complaints) return;
+  const key = `dk-ops-alert:${snap.tickets}:${snap.complaints}`;
+  if (!force && sessionStorage.getItem(key) === '1') return;
+  const el = document.getElementById('opsPopup');
+  const body = document.getElementById('opsPopupBody');
+  if (!el || !body) return;
+  body.innerHTML = `
+    <p>${snap.tickets ? `<strong>${snap.tickets}</strong> open / unassigned tickets${snap.ticketCodes ? ` · ${esc(snap.ticketCodes)}` : ''}` : 'No pending tickets.'}</p>
+    <p>${snap.complaints ? `<strong>${snap.complaints}</strong> open complaints${snap.complaintCodes ? ` · ${esc(snap.complaintCodes)}` : ''}` : 'No open complaints.'}</p>`;
+  el.hidden = false;
+  el.dataset.key = key;
+}
+
+function dismissOpsPopup() {
+  const el = document.getElementById('opsPopup');
+  if (!el) return;
+  if (el.dataset.key) sessionStorage.setItem(el.dataset.key, '1');
+  el.hidden = true;
+}
+
+async function loadAttendanceData() {
+  const q = new URLSearchParams({
+    month: state.attendanceMonth || new Date().toISOString().slice(0, 7),
+    date: state.attendanceDate || new Date().toISOString().slice(0, 10)
+  });
+  const d = await API.get(`/attendance?${q}`);
+  state.attendance = d.attendance || [];
+  state.payrollTotal = d.payrollTotal || 0;
+  state.attendanceDateColumns = d.dateColumns || [];
+  state.attendanceMonth = d.month || state.attendanceMonth;
+  state.attendanceDate = d.date || state.attendanceDate;
+  return d;
+}
+
+async function markOneAttendance(userId, status, extra = {}) {
+  try {
+    const rowType = (state.attendanceRowType || {})[Number(userId)];
+    const workType = rowType || document.getElementById('dayWorkType')?.value || 'daily_wage';
+    const date = state.attendanceDate || new Date().toISOString().slice(0, 10);
+    await API.post('/attendance', {
+      userId: Number(userId) || API.user.id,
+      status,
+      workType,
+      date,
+      ...extra
+    });
+    toast(`${esc(date)} · ${status}`);
+    await loadAttendanceData();
+    render();
+  } catch (err) {
+    toast(err.message || 'Could not save attendance');
+  }
+}
+
+async function applyDayTypeToAll() {
+  try {
+    const workType = document.getElementById('dayWorkType')?.value || 'daily_wage';
+    const date = state.attendanceDate || new Date().toISOString().slice(0, 10);
+    state.attendanceAllType = workType;
+    state.attendanceRowType = {};
+    const marked = state.attendance.filter((a) => a.dayDetail);
+    for (const a of marked) {
+      await API.post('/attendance', {
+        userId: a.id,
+        status: a.today,
+        workType,
+        date,
+        hajiri: a.dayDetail.hajiri
+      });
+    }
+    toast(`${workType === 'contract' ? 'Contract' : 'Daily wage'} applied to ${marked.length} on ${date}`);
+    await loadAttendanceData();
+    render();
+  } catch (err) {
+    toast(err.message || 'Could not apply day type');
+  }
+}
+
+async function markAttendanceAll(status = 'Present') {
+  try {
+    const workType = document.getElementById('dayWorkType')?.value || 'daily_wage';
+    const date = state.attendanceDate || new Date().toISOString().slice(0, 10);
+    const data = await API.post('/attendance', { markAll: true, status, workType, date });
+    toast(`Marked ${data.marked} on ${date} · ${status}`);
+    await loadAttendanceData();
+    render();
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+function openAttendanceDetail(userId) {
+  if (API.user.role !== 'admin') return toast('Only owner can edit attendance');
+  const a = state.attendance.find((x) => String(x.id) === String(userId));
+  if (!a) return;
+  const d = a.dayDetail || {};
+  const date = state.attendanceDate || new Date().toISOString().slice(0, 10);
+  openSheet(`
+    <h2>Hajari detail</h2>
+    <p class="meta">${esc(a.name)} · ${esc(date)}</p>
+    <form id="attDetailForm" class="login-form">
+      <label>Status
+        <select name="status">
+          <option value="Present" ${a.today === 'Present' ? 'selected' : ''}>Present</option>
+          <option value="Half day" ${a.today === 'Half day' ? 'selected' : ''}>Half day</option>
+          <option value="Absent" ${a.today === 'Absent' ? 'selected' : ''}>Absent</option>
+        </select>
+      </label>
+      <label>Hajari units<input name="hajiri" type="number" min="0" step="0.5" value="${d.hajiri != null ? d.hajiri : a.today === 'Present' ? 1 : a.today === 'Half day' ? 0.5 : 0}" /></label>
+      <label>Site / party<input name="siteLabel" value="${esc(d.siteLabel || '')}" placeholder="e.g. Kandivali · RCL" /></label>
+      <label>People with them<input name="crewCount" type="number" min="0" step="1" value="${d.crewCount || 1}" /></label>
+      <label>Work doing<textarea name="workDone" rows="2" placeholder="Slab piping, box fitting…">${esc(d.workDone || '')}</textarea></label>
+      <label>Advance ₹<input name="advanceAmount" type="number" min="0" step="0.01" value="${d.advanceAmount || 0}" /></label>
+      <label class="row" style="border:0"><span><input type="checkbox" name="taFlag" ${d.taFlag ? 'checked' : ''} /> Travelling allowance (1 per day, not × hajari)</span></label>
+      <button class="btn-primary" type="submit" style="width:100%">Save</button>
+    </form>
+  `);
+  document.getElementById('attDetailForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    closeSheet();
+    await markOneAttendance(a.id, fd.get('status'), {
+      hajiri: fd.get('hajiri'),
+      siteLabel: fd.get('siteLabel'),
+      crewCount: fd.get('crewCount'),
+      workDone: fd.get('workDone'),
+      advanceAmount: fd.get('advanceAmount'),
+      taFlag: Boolean(fd.get('taFlag'))
+    });
+  };
+}
+
+async function setQuoteDecision(quoteId, status, extra = {}) {
+  try {
+    setBusy(true, 'Saving…');
+    const data = await API.patch(`/quotations/${quoteId}`, {
+      status,
+      convert: status === 'Approved' && API.user.role !== 'customer',
+      ...extra
+    });
+    if (data.quotation) {
+      state.quoteDetail = data.quotation;
+      const idx = state.quotations.findIndex((q) => String(q.id) === String(data.quotation.id));
+      if (idx >= 0) state.quotations[idx] = { ...state.quotations[idx], ...data.quotation };
+      else state.quotations.unshift(data.quotation);
+    }
+    const extraMsg = data.conversion?.ticketCode ? ` · job ${data.conversion.ticketCode}` : '';
+    toast(`${status}${extraMsg}`);
+    render();
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    setBusy(false);
+  }
+}
+
+function openRevisionSheet(quoteId) {
+  const q = state.quotations.find((x) => String(x.id) === String(quoteId)) || state.quoteDetail;
+  openSheet(`
+    <h2>Request revision</h2>
+    <p class="meta">${esc(q?.code || '')} · current Rev ${q?.revision || 1}</p>
+    <form id="revForm" class="login-form">
+      <label>What should change?
+        <textarea name="revisionNote" rows="4" required placeholder="e.g. Reduce lighting BOQ, change GST, extra points in hall">${esc(q?.revisionNote || '')}</textarea>
+      </label>
+      <button class="btn-primary" type="submit" style="width:100%">Send revision request</button>
+    </form>
+  `);
+  document.getElementById('revForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const note = new FormData(e.target).get('revisionNote');
+    closeSheet();
+    await setQuoteDecision(quoteId, 'Revision', { revisionNote: note });
+  };
+}
+
+async function openQuoteShareSheet(quoteId) {
+  const q =
+    (state.quoteDetail && String(state.quoteDetail.id) === String(quoteId) && state.quoteDetail) ||
+    state.quotations.find((x) => String(x.id) === String(quoteId));
+  if (!q) return toast('Open the quotation first');
+  const phone = (q.contactPhone || q.clientPhone || '').replace(/\D/g, '').slice(-10);
+  openSheet(`
+    <h2>Share quotation</h2>
+    <p class="meta">${esc(q.code)} · Rev ${q.revision || 1} · ${esc(q.clientName || q.client || '')}</p>
+    <form id="shareQuoteForm" class="login-form">
+      <label>WhatsApp number<input name="phone" inputmode="numeric" maxlength="10" value="${esc(phone)}" placeholder="10-digit mobile" /></label>
+      <p class="muted" id="shareQuoteUrl">Creating PDF link…</p>
+      <div class="job-actions" style="margin-top:12px">
+        <button type="button" class="btn-primary" id="shareWaLink" style="width:100%">WhatsApp — PDF link</button>
+        <button type="button" class="btn-secondary" id="shareOpenPdf" style="width:100%">Open / print PDF</button>
+        <button type="button" class="btn-secondary" id="shareCopyLink" style="width:100%">Copy link</button>
+        <button type="button" class="btn-secondary" id="shareNative" style="width:100%">Share sheet (WhatsApp / PDF)</button>
+      </div>
+    </form>
+  `);
+  let pack = null;
+  try {
+    pack = await API.post('/print/token', { entityType: 'quotation', entityId: q.id });
+  } catch (err) {
+    toast(err.message);
+    return;
+  }
+  const url = pack.url;
+  const text = pack.whatsappText || `DeepKamal quotation ${q.code} (Rev ${q.revision || 1}): ${url}`;
+  const urlEl = document.getElementById('shareQuoteUrl');
+  if (urlEl) urlEl.innerHTML = `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(url)}</a>`;
+  const phoneVal = () => document.querySelector('#shareQuoteForm [name="phone"]')?.value || phone;
+  document.getElementById('shareWaLink').onclick = () => {
+    const p = String(phoneVal()).replace(/\D/g, '');
+    const href = p
+      ? `https://wa.me/91${p.slice(-10)}?text=${encodeURIComponent(text)}`
+      : `https://wa.me/?text=${encodeURIComponent(text)}`;
+    window.open(href, '_blank', 'noopener');
+  };
+  document.getElementById('shareOpenPdf').onclick = () => window.open(url, '_blank', 'noopener');
+  document.getElementById('shareCopyLink').onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(url);
+      toast('PDF link copied');
+    } catch {
+      toast(url);
+    }
+  };
+  document.getElementById('shareNative').onclick = async () => {
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: `DeepKamal ${q.code}`, text, url });
+        return;
+      }
+    } catch {
+      /* fall through */
+    }
+    window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
+  };
+}
+
 async function saveQuotation(status = 'Sent') {
   const m = state.quoteMeta;
   if (!m.clientId) return toast('Select a client');
-  if (!state.quoteLines.length) return toast('Add at least one material / labour line');
+  const pricingMode = m.pricingMode || 'with_material';
+  if (pricingMode === 'point_wise') {
+    const validRooms = (state.quoteRooms || []).filter(
+      (r) => String(r.roomName || '').trim() && Number(r.pointCount) > 0
+    );
+    if (!validRooms.length) return toast('Add at least one room with points');
+  } else if (!state.quoteLines.length) {
+    return toast('Add at least one BOQ line via search');
+  } else if (state.quoteLines.some((l) => !String(l.description || '').trim())) {
+    return toast('Fill description on every BOQ line');
+  }
   const calc = quoteMath();
   try {
     const data = await API.post('/quotations', {
@@ -2639,23 +5681,43 @@ async function saveQuotation(status = 'Sent') {
       exclusions: m.exclusions,
       discountPct: Number(m.discountPct) || 0,
       gstMode: m.gstMode,
+      pricingMode,
+      drawingNotes: m.drawingNotes || undefined,
+      defaultGstPct: Number(m.defaultGstPct) || 18,
+      pointGstPct: Number(m.defaultGstPct) || 18,
       firstPayment: calc.advance,
       status,
-      items: state.quoteLines.map((l) => ({
-        materialId: l.materialId,
-        sku: l.sku,
-        category: l.category,
-        description: l.description,
-        specs: l.specs,
-        unit: l.unit,
-        qty: Number(l.qty),
-        rate: Number(l.rate),
-        gstPct: Number(l.gstPct) || 18,
-        hsn: l.hsn
-      }))
+      rooms:
+        pricingMode === 'point_wise'
+          ? (state.quoteRooms || []).map((r) => ({
+              roomName: r.roomName,
+              pointType: r.pointType || 'Electrical point',
+              pointCount: Number(r.pointCount) || 0,
+              ratePerPoint: Number(r.ratePerPoint) || 0,
+              notes: r.notes || null
+            }))
+          : undefined,
+      items:
+        pricingMode === 'point_wise'
+          ? []
+          : state.quoteLines.map((l) => ({
+              materialId: l.materialId || undefined,
+              sku: l.sku,
+              category: l.category,
+              description: l.description,
+              specs: l.specs,
+              unit: l.unit,
+              qty: Number(l.qty),
+              rate: Number(l.rate),
+              gstPct: Number(l.gstPct) || 18,
+              discountPct: Number(l.discountPct) || 0,
+              hsn: l.hsn
+            }))
     });
     toast(`Saved ${data.quotation.code} · ${money(data.quotation.amount)}`);
     state.quoteLines = [];
+    state.quoteRooms = [];
+    state.quoteLineSearch = '';
     state.quoteMeta = defaultQuoteMeta();
     await loadAll();
     state.quoteDetail = data.quotation;
@@ -2692,6 +5754,7 @@ function render() {
   else if (state.view === 'works') root.innerHTML = DKExtras.renderWorks();
   else if (state.view === 'banks') root.innerHTML = DKExtras.renderBanks();
   else if (state.view === 'feedback') root.innerHTML = DKExtras.renderFeedback();
+  else if (state.view === 'complaints') root.innerHTML = DKExtras.renderComplaints();
   else if (state.view === 'attendance') root.innerHTML = renderAttendance();
   else if (state.view === 'charts') root.innerHTML = renderCharts();
   else if (state.view === 'approvals') root.innerHTML = renderApprovals();
@@ -2699,9 +5762,22 @@ function render() {
   else if (role === 'resource') root.innerHTML = renderPartnerHome();
   else root.innerHTML = renderOpsHome();
   bindScreen();
+  applyI18n(document.getElementById('app') || document);
 }
 
 async function enterApp() {
+  const portal = portalRoleFromLocation();
+  if (portal && API.user?.role && API.user.role !== portal) {
+    const correct = portalPathForRole(API.user.role);
+    API.clearSession();
+    showLoginOnly();
+    toast(`Wrong portal — use ${correct}`);
+    return;
+  }
+  if (API.user?.role) {
+    const want = portalPathForRole(API.user.role);
+    if (!portal && want !== '/') history.replaceState({}, '', want);
+  }
   showAppOnly();
   state.navHistory = [];
   state.view = 'home';
@@ -2724,6 +5800,21 @@ async function enterApp() {
     /* ignore */
   }
   render();
+  maybeShowOpsPopup(true);
+  setTimeout(() => maybeShowOpsPopup(), 2500);
+  if (window.__dkAlertTimer) clearInterval(window.__dkAlertTimer);
+  window.__dkAlertTimer = setInterval(async () => {
+    if (!document.body.classList.contains('in-app')) return;
+    if (!['admin', 'manager'].includes(API.user?.role)) return;
+    try {
+      const [t, c] = await Promise.all([API.get('/tickets'), API.get('/complaints')]);
+      state.tickets = t.tickets || state.tickets;
+      state.complaints = c.complaints || state.complaints;
+      maybeShowOpsPopup();
+    } catch (_) {
+      /* ignore */
+    }
+  }, 45000);
   if (API.user?.mustChangePassword) {
     setTimeout(() => {
       toast('Set your own password on Account');
@@ -2732,19 +5823,30 @@ async function enterApp() {
   }
 }
 
+window.onDeepKamalLangChange = function onDeepKamalLangChange() {
+  if (document.body.classList.contains('in-app') && API.user) {
+    render();
+    return;
+  }
+  applyI18n(document.getElementById('loginScreen') || document);
+  if (authUi?.step === 'sign-in') syncSignInStep();
+};
+
 async function boot() {
+  applyI18n(document);
   showLoginOnly();
   setBusy(true, 'Connecting…');
   let online = false;
-  for (let i = 0; i < 3 && !online; i++) {
+  // Vercel cold starts can exceed 20s — retry with longer backoff
+  for (let i = 0; i < 6 && !online; i++) {
     online = await checkDb();
-    if (!online) await new Promise((r) => setTimeout(r, 700 * (i + 1)));
+    if (!online) await new Promise((r) => setTimeout(r, Math.min(12000, 900 * (i + 1) * (i + 1))));
   }
   setBusy(false);
   if (!online) {
     const err = document.getElementById('loginError');
     if (err && !err.textContent) {
-      err.textContent = apiOfflineMessage() + ' — tap Owner again after the API wakes.';
+      err.textContent = apiOfflineMessage() + ' — wait a moment and try again (cold start).';
     }
     // Keep session; user can retry login when API is up
     return;

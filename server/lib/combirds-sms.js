@@ -11,13 +11,21 @@ function normalizeIndianMobile(raw) {
 }
 
 function buildOtpMessage(code, env) {
-  const brand = env.COMBIRDS_TEMPLATE_FIRST_VAR || 'KMS';
-  // DLT-approved pattern verified against Combirds: "Your KMS OTP is 123456"
+  // DLT template (Team Full Stack / TFLSTK):
+  // Dear {#var#} user, your OTP for login to https://www.teamfullstack.in/ is: {#var#}. Do not share this code with anyone. - Team Full Stack
+  const brand = env.COMBIRDS_TEMPLATE_FIRST_VAR || 'DEEPKAMAL';
+  const otp = String(code || '').trim();
   const custom = env.COMBIRDS_OTP_MESSAGE_TEMPLATE;
   if (custom) {
-    return String(custom).replace(/\{otp\}/gi, code).replace(/\{brand\}/gi, brand).replace(/\{var1\}/gi, brand);
+    let varN = 0;
+    return String(custom)
+      .replace(/\{otp\}/gi, otp)
+      .replace(/\{brand\}/gi, brand)
+      .replace(/\{var1\}/gi, brand)
+      .replace(/\{var2\}/gi, otp)
+      .replace(/\{#var#\}/gi, () => (++varN === 1 ? brand : otp));
   }
-  return `Your ${brand} OTP is ${code}`;
+  return `Dear ${brand} user, your OTP for login to https://www.teamfullstack.in/ is: ${otp}. Do not share this code with anyone. - Team Full Stack`;
 }
 
 /**
