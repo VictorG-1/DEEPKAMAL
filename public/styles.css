@@ -1186,11 +1186,45 @@ tbody tr:hover { background: #f8fafc; }
   overflow: auto;
 }
 .quote-layout.with-catalog .mat-list { max-height: none; }
-.att-register th, .att-register td { text-align: center; min-width: 30px; padding: 5px 3px; font-size: .72rem; }
+.att-register th, .att-register td { text-align: center; min-width: 34px; padding: 5px 3px; font-size: .72rem; }
 .att-register td:first-child, .att-register th:first-child { text-align: left; min-width: 120px; position: sticky; left: 0; background: #fff; z-index: 1; }
 .att-cell { cursor: pointer; border-radius: 6px; }
 .att-cell.on { background: #ecfdf5; font-weight: 700; color: #047857; }
 .att-cell.absent { background: #fef2f2; font-weight: 700; color: #b91c1c; }
+.att-cal { margin-top: 4px; }
+.att-cal-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.att-cal-nav strong { font-family: var(--display); }
+.att-cal-week, .att-cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 6px;
+}
+.att-cal-week span {
+  text-align: center;
+  font-size: .72rem;
+  font-weight: 700;
+  color: var(--muted);
+}
+.att-cal-blank { min-height: 36px; }
+.att-cal-day {
+  min-height: 40px;
+  border: 1px solid var(--line);
+  background: #fff;
+  border-radius: 10px;
+  font-weight: 600;
+}
+.att-cal-day.today { border-color: var(--accent); color: var(--accent); }
+.att-cal-day.sel {
+  background: var(--brand);
+  color: #fff;
+  border-color: var(--brand);
+}
 .ops-popup {
   position: fixed;
   inset: 0;

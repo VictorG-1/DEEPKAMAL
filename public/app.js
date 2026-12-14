@@ -1,4 +1,59 @@
 const money = (n) => '₹' + Number(n || 0).toLocaleString('en-IN');
+function parseHajiri(raw) {
+  if (raw == null || raw === '') return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return null;
+  return Math.round((n + Number.EPSILON) * 100) / 100;
+}
+function fmtHajiri(n) {
+  const x = parseHajiri(n);
+  if (x == null) return '0';
+  return String(x);
+}
+
+function localYmd(d = new Date()) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function shiftMonth(ym, delta) {
+  const [y, m] = String(ym || localYmd().slice(0, 7)).split('-').map(Number);
+  const d = new Date(y, m - 1 + delta, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function monthTitle(ym) {
+  const [y, m] = String(ym).split('-').map(Number);
+  return new Date(y, (m || 1) - 1, 1).toLocaleString('en-IN', { month: 'long', year: 'numeric' });
+}
+
+function attendanceCalendarHtml(month, selectedDay) {
+  const ym = month || localYmd().slice(0, 7);
+  const [y, m] = ym.split('-').map(Number);
+  const dim = new Date(y, m, 0).getDate();
+  const startDow = new Date(y, m - 1, 1).getDay();
+  const today = localYmd();
+  const blanks = Array.from({ length: startDow }, () => `<span class="att-cal-blank"></span>`).join('');
+  const days = Array.from({ length: dim }, (_, i) => {
+    const d = i + 1;
+    const iso = `${ym}-${String(d).padStart(2, '0')}`;
+    const cls = ['att-cal-day', iso === selectedDay ? 'sel' : '', iso === today ? 'today' : '']
+      .filter(Boolean)
+      .join(' ');
+    return `<button type="button" class="${cls}" data-att-cal="${iso}">${d}</button>`;
+  }).join('');
+  return `<div class="att-cal">
+    <div class="att-cal-nav">
+      <button type="button" class="btn-secondary" id="attCalPrev" aria-label="Previous month">‹</button>
+      <strong>${esc(monthTitle(ym))}</strong>
+      <button type="button" class="btn-secondary" id="attCalNext" aria-label="Next month">›</button>
+    </div>
+    <div class="att-cal-week">${['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((w) => `<span>${w}</span>`).join('')}</div>
+    <div class="att-cal-grid">${blanks}${days}</div>
+  </div>`;
+}
 const esc = (v) =>
   String(v ?? '')
     .replace(/&/g, '&amp;')
@@ -57,8 +112,8 @@ const state = {
   clientSearch: '',
   clientListQuery: '',
   quoteHitIndex: 0,
-  attendanceDate: new Date().toISOString().slice(0, 10),
-  attendanceMonth: new Date().toISOString().slice(0, 7),
+  attendanceDate: localYmd(),
+  attendanceMonth: localYmd().slice(0, 7),
   attendanceDateColumns: [],
   accountNotes: [],
   quoteMeta: defaultQuoteMeta(),
@@ -211,8 +266,8 @@ async function ensureViewData(view) {
     }
     if (view === 'attendance') {
       const q = new URLSearchParams({
-        month: state.attendanceMonth || new Date().toISOString().slice(0, 7),
-        date: state.attendanceDate || new Date().toISOString().slice(0, 10)
+        month: state.attendanceMonth || localYmd().slice(0, 7),
+        date: state.attendanceDate || localYmd()
       });
       tasks.push(
         API.get(`/attendance?${q}`).then((d) => {
@@ -313,6 +368,9 @@ async function ensureViewData(view) {
     }
     if (view === 'complaints') {
       tasks.push(API.get('/complaints').then((d) => (state.complaints = d.complaints || [])).catch(() => {}));
+      if ((role === 'admin' || role === 'manager') && !state.clients?.length) {
+        tasks.push(API.get('/clients').then((d) => (state.clients = d.clients || [])).catch(() => {}));
+      }
     }
     if (tasks.length) await Promise.all(tasks);
   } catch (err) {
@@ -2895,7 +2953,7 @@ function renderAttendance() {
     return `<div class="panel empty"><h3>No field team found</h3><p>Add partners in Team, then mark attendance here.</p></div>`;
   }
 
-  const day = state.attendanceDate || new Date().toISOString().slice(0, 10);
+  const day = state.attendanceDate || localYmd();
   const month = state.attendanceMonth || day.slice(0, 7);
   const visible = state.attendance.filter((a) => !a.hiddenInAttendance);
   const hidden = state.attendance.filter((a) => a.hiddenInAttendance);
@@ -2908,8 +2966,9 @@ function renderAttendance() {
       <article class="metric"><span>Hidden partners</span><strong>${hidden.length}</strong></article>
     </div>
     <div class="panel">
-      <div class="panel-h"><div><h2>Date &amp; month</h2><p>FOLLOWUP-style hajari · pick any date, mark P/H/A, site &amp; work</p></div></div>
-      <div class="form-grid" style="margin-bottom:0">
+      <div class="panel-h"><div><h2>Calendar</h2><p>Pick any day — including previous months — then mark P/H/A on that date</p></div></div>
+      ${attendanceCalendarHtml(month, day)}
+      <div class="form-grid" style="margin-top:12px;margin-bottom:0">
         <label>Attendance date<input type="date" id="attDate" value="${esc(day)}" /></label>
         <label>Month register<input type="month" id="attMonth" value="${esc(month)}" /></label>
         ${
@@ -2923,12 +2982,6 @@ function renderAttendance() {
         <label>&nbsp;
           <button type="button" class="btn-secondary" id="applyDayTypeAll">Apply day type to all marked</button>
         </label>
-        <label>Unhide partner
-          <select id="unhidePartner">
-            <option value="">${hidden.length ? 'Choose who to unhide…' : 'None hidden'}</option>
-            ${hidden.map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}
-          </select>
-        </label>
         <label>Travelling allowance (all present)
           <button type="button" class="btn-secondary" id="markTaAll">TA on for marked present</button>
         </label>`
@@ -2936,11 +2989,30 @@ function renderAttendance() {
         }
       </div>
     </div>
+    ${
+      isOwner
+        ? `<div class="panel">
+      <div class="panel-h"><div><h2>Hidden partners</h2>
+        <p>${hidden.length ? 'Unhide to show them on the register again' : 'Hide a partner from the register with the Hide button on their row'}</p></div></div>
+      ${
+        hidden.length
+          ? `<div class="list">${hidden
+              .map(
+                (a) =>
+                  `<div class="row"><div><strong>${esc(a.name)}</strong><small>Hidden from attendance</small></div>
+                    <button type="button" class="btn-primary" data-att-unhide="${a.id}">Unhide</button></div>`
+              )
+              .join('')}</div>`
+          : `<p class="muted">No hidden partners.</p>`
+      }
+    </div>`
+        : ''
+    }
     ${isOwner ? `<div class="panel">
       <div class="panel-h"><div><h2>Distribute work-days</h2>
         <p>If 10 days of work happen on this one date, split hajari across the selected partners. Pay = share × wage. TA is 1 per person per day, not × hajari.</p></div></div>
       <div class="form-grid">
-        <label>Total hajari / work-days<input id="splitTotal" type="number" min="0.5" step="0.5" value="10" /></label>
+        <label>Total hajari / work-days<input id="splitTotal" type="number" min="0.01" step="any" value="10" /></label>
         <label>Site / party<input id="splitSite" placeholder="Client / site" /></label>
         <label class="full">Partners
           <div class="chips" id="splitPartners">${visible
@@ -2966,7 +3038,7 @@ function renderAttendance() {
             return `<tr>
               <td><strong>${esc(a.name)}</strong><div class="muted">${esc(a.role || '')}</div></td>
               <td>${money(a.rate)}</td>
-              <td>${a.days}${d.hajiri ? `<div class="muted">today ${d.hajiri}</div>` : ''}</td>
+              <td>${fmtHajiri(a.days)}${d.hajiri > 0 ? `<div class="muted">today ${fmtHajiri(d.hajiri)}</div>` : ''}</td>
               <td>${a.taDays || 0}${d.taFlag ? `<div class="muted">TA today</div>` : ''}</td>
               <td>${money(a.payable)}</td>
               <td>${money(a.advances || 0)}</td>
@@ -2980,7 +3052,7 @@ function renderAttendance() {
                 </select>`
                   : esc(wt === 'contract' ? 'Contract' : 'Daily wage');
               })()}</td>
-              <td>${badge(a.today || 'Not marked')}${d.hajiri != null && a.today && a.today !== 'Absent' ? `<div class="muted">${d.hajiri} hajari</div>` : ''}</td>
+              <td>${badge(a.today || 'Not marked')}${d.hajiri > 0 && a.today && a.today !== 'Absent' ? `<div class="muted">${fmtHajiri(d.hajiri)} hajari</div>` : ''}</td>
               ${
                 isOwner
                   ? `<td>
@@ -2990,7 +3062,7 @@ function renderAttendance() {
                   <button type="button" class="att-btn ${a.today === 'Absent' ? 'on' : ''}" data-att="${a.id}" data-status="Absent">A</button>
                   <button type="button" class="att-btn ${d.taFlag ? 'on' : ''}" data-att-ta="${a.id}" title="Travelling allowance (1 per day)">TA</button>
                   <button type="button" class="btn-secondary" data-att-detail="${a.id}" style="padding:4px 8px">Detail</button>
-                  <button type="button" class="icon-btn" data-att-hide="${a.id}" title="Hide from register">Hide</button>
+                  <button type="button" class="btn-secondary" data-att-hide="${a.id}" title="Hide from register">Hide</button>
                 </div>
               </td>`
                   : ''
@@ -3018,13 +3090,17 @@ function renderAttendance() {
                       const units = cell
                         ? cell.status === 'Absent'
                           ? 0
-                          : Number(cell.hajiri != null ? cell.hajiri : cell.status === 'Half day' ? 0.5 : 1)
+                          : parseHajiri(cell.hajiri) > 0
+                            ? parseHajiri(cell.hajiri)
+                            : cell.status === 'Half day'
+                              ? 0.5
+                              : 1
                         : null;
                       const letter = !cell
                         ? ''
                         : cell.status === 'Absent'
                           ? 'A'
-                          : String(units);
+                          : fmtHajiri(units);
                       const cls = !letter
                         ? ''
                         : letter === 'A'
@@ -3033,7 +3109,7 @@ function renderAttendance() {
                       return `<td class="att-cell ${cls}" data-att-cell="${a.id}" data-att-date="${c}" title="${esc(c)} · ${esc(cell?.status || 'unmarked')} · ${units != null ? units + ' hajari' : ''}${cell?.taFlag ? ' · TA' : ''}${cell?.siteLabel ? ' · ' + esc(cell.siteLabel) : ''}">${letter}${cell?.taFlag && letter && letter !== 'A' ? 't' : ''}</td>`;
                     })
                     .join('')}
-                  <td>${a.days}</td>
+                  <td>${fmtHajiri(a.days)}</td>
                   <td>${a.taDays || 0}</td>
                   <td>${money(a.payable)}</td>
                 </tr>`;
@@ -3274,17 +3350,49 @@ function compressImageFile(file, maxSide = 1280, quality = 0.72) {
   });
 }
 
-function openComplaintSheet() {
+async function openComplaintSheet() {
+  const isOps = API.user?.role === 'admin' || API.user?.role === 'manager';
+  if (isOps && !state.clients?.length) {
+    try {
+      const d = await API.get('/clients');
+      state.clients = d.clients || [];
+    } catch (_) {
+      /* optional */
+    }
+  }
   const orderOpts = (state.orders || [])
     .slice(0, 20)
     .map((o) => `<option value="${o.id}">${esc(o.code || o.id)} · ${esc(o.serviceName || o.status || '')}</option>`)
     .join('');
+  const clientOpts = (state.clients || [])
+    .map((c) => `<option value="${c.id}">${esc(c.name)}${c.phone ? ` · ${esc(c.phone)}` : ''}</option>`)
+    .join('');
+  const today = localYmd();
+  const tmr = new Date();
+  tmr.setDate(tmr.getDate() + 1);
+  const tomorrow = localYmd(tmr);
   const pin = { latitude: null, longitude: null, accuracy: null, label: '' };
   let photoData = null;
   openSheet(`
     <h2>New complaint</h2>
-    <p class="meta">Pin your location and capture a photo. Ops will follow up on your registered mobile.</p>
+    <p class="meta">${isOps ? 'Same client can have many complaints. Set issue date to today or tomorrow.' : 'Pin your location and capture a photo. Ops will follow up on your registered mobile.'}</p>
     <form id="complaintForm" class="login-form">
+      ${
+        isOps
+          ? `<label>Client
+        <select name="clientId" required>
+          <option value="">Select client</option>
+          ${clientOpts}
+        </select>
+      </label>
+      <label>Issue date
+        <select name="issueDate" required>
+          <option value="${esc(today)}">Today · ${esc(today)}</option>
+          <option value="${esc(tomorrow)}">Tomorrow · ${esc(tomorrow)}</option>
+        </select>
+      </label>`
+          : ''
+      }
       <label>Category
         <select name="category" required>
           <option>Service</option>
@@ -3398,6 +3506,8 @@ function openComplaintSheet() {
         subject: fd.get('subject'),
         details: fd.get('details'),
         orderId: fd.get('orderId') || undefined,
+        clientId: fd.get('clientId') || undefined,
+        issueDate: fd.get('issueDate') || undefined,
         latitude: pin.latitude,
         longitude: pin.longitude,
         locationAccuracy: pin.accuracy,
@@ -3641,7 +3751,9 @@ function bindScreen() {
       const a = state.attendance.find((x) => x.id === id);
       // already marked for this date → save the new day type straight away
       if (a && a.dayDetail) {
-        await markOneAttendance(id, a.today, { hajiri: a.dayDetail.hajiri });
+        await markOneAttendance(id, a.today, {
+          hajiri: parseHajiri(a.dayDetail.hajiri) > 0 ? parseHajiri(a.dayDetail.hajiri) : undefined
+        });
       }
     };
   });
@@ -3650,7 +3762,16 @@ function bindScreen() {
     btn.onclick = () => markOneAttendance(API.user.id, btn.dataset.attSelf);
   });
   document.querySelectorAll('[data-att]').forEach((btn) => {
-    btn.onclick = () => markOneAttendance(Number(btn.dataset.att), btn.dataset.status);
+    btn.onclick = () => {
+      const id = Number(btn.dataset.att);
+      const status = btn.dataset.status;
+      const a = (state.attendance || []).find((x) => Number(x.id) === id);
+      const prev = parseHajiri(a?.dayDetail?.hajiri);
+      const extra = {};
+      if (status === 'Absent') extra.hajiri = 0;
+      else if (prev != null && prev > 0) extra.hajiri = prev;
+      markOneAttendance(id, status, extra);
+    };
   });
   document.querySelectorAll('[data-att-detail]').forEach((btn) => {
     btn.onclick = () => openAttendanceDetail(Number(btn.dataset.attDetail));
@@ -3662,20 +3783,48 @@ function bindScreen() {
       openAttendanceDetail(Number(cell.dataset.attCell));
     };
   });
-  document.getElementById('attDate')?.addEventListener('change', async (e) => {
-    state.attendanceDate = e.target.value;
+  async function goAttendanceDay(iso) {
+    if (!iso) return;
+    state.attendanceDate = iso;
+    state.attendanceMonth = iso.slice(0, 7);
     state.attendanceRowType = {};
-    state.attendanceMonth = String(e.target.value).slice(0, 7);
+    await loadAttendanceData();
+    render();
+  }
+  document.getElementById('attDate')?.addEventListener('change', (e) => goAttendanceDay(e.target.value));
+  document.getElementById('attMonth')?.addEventListener('change', async (e) => {
+    const ym = e.target.value;
+    if (!ym) return;
+    state.attendanceMonth = ym;
+    const d = Number(String(state.attendanceDate || '').slice(8, 10)) || 1;
+    const last = new Date(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)), 0).getDate();
+    state.attendanceDate = `${ym}-${String(Math.min(d, last)).padStart(2, '0')}`;
+    state.attendanceRowType = {};
     await loadAttendanceData();
     render();
   });
-  document.getElementById('attMonth')?.addEventListener('change', async (e) => {
-    state.attendanceMonth = e.target.value;
-    if (!String(state.attendanceDate || '').startsWith(e.target.value)) {
-      state.attendanceDate = `${e.target.value}-01`;
-    }
+  document.getElementById('attCalPrev')?.addEventListener('click', async () => {
+    const ym = shiftMonth(state.attendanceMonth || localYmd().slice(0, 7), -1);
+    state.attendanceMonth = ym;
+    const d = Number(String(state.attendanceDate || '').slice(8, 10)) || 1;
+    const last = new Date(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)), 0).getDate();
+    state.attendanceDate = `${ym}-${String(Math.min(d, last)).padStart(2, '0')}`;
+    state.attendanceRowType = {};
     await loadAttendanceData();
     render();
+  });
+  document.getElementById('attCalNext')?.addEventListener('click', async () => {
+    const ym = shiftMonth(state.attendanceMonth || localYmd().slice(0, 7), 1);
+    state.attendanceMonth = ym;
+    const d = Number(String(state.attendanceDate || '').slice(8, 10)) || 1;
+    const last = new Date(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)), 0).getDate();
+    state.attendanceDate = `${ym}-${String(Math.min(d, last)).padStart(2, '0')}`;
+    state.attendanceRowType = {};
+    await loadAttendanceData();
+    render();
+  });
+  document.querySelectorAll('[data-att-cal]').forEach((btn) => {
+    btn.onclick = () => goAttendanceDay(btn.dataset.attCal);
   });
   document.getElementById('newQuote')?.addEventListener('click', () => {
     state.quoteLines = [];
@@ -3782,6 +3931,9 @@ function bindScreen() {
   });
   document.querySelectorAll('[data-att-hide]').forEach((btn) => {
     btn.onclick = () => setPartnerAttendanceHidden(btn.dataset.attHide, true);
+  });
+  document.querySelectorAll('[data-att-unhide]').forEach((btn) => {
+    btn.onclick = () => setPartnerAttendanceHidden(btn.dataset.attUnhide, false);
   });
   document.getElementById('unhidePartner')?.addEventListener('change', (e) => {
     if (e.target.value) setPartnerAttendanceHidden(e.target.value, false);
@@ -5280,7 +5432,7 @@ async function openQuickAttendance({ siteLabel, hint } = {}) {
     }
   }
   const visible = (state.attendance || []).filter((a) => !a.hiddenInAttendance);
-  const day = state.attendanceDate || new Date().toISOString().slice(0, 10);
+  const day = state.attendanceDate || localYmd();
   openSheet(`
     <h2>Mark attendance</h2>
     <p class="meta">${esc(hint || '')} · TA is 1 per partner per day</p>
@@ -5293,7 +5445,7 @@ async function openQuickAttendance({ siteLabel, hint } = {}) {
           <option value="Absent">Absent</option>
         </select>
       </label>
-      <label>Hajari units (split if several ticked)<input name="hajiri" type="number" min="0.5" step="0.5" value="1" /></label>
+      <label>Hajari units (any decimal · split if several ticked)<input name="hajiri" type="number" min="0" step="any" value="1" /></label>
       <label>Site / party<input name="siteLabel" value="${esc(siteLabel || '')}" /></label>
       <label class="row" style="border:0"><span><input type="checkbox" name="taFlag" checked /> Travelling allowance (once per day)</span></label>
       <div class="chips">${visible
@@ -5312,15 +5464,16 @@ async function openQuickAttendance({ siteLabel, hint } = {}) {
     if (!ids.length) return toast('Select at least one partner');
     const status = fd.get('status');
     const date = fd.get('date');
-    const total = Number(fd.get('hajiri')) || 1;
+    const total = parseHajiri(fd.get('hajiri'));
+    const units = total != null && total > 0 ? total : status === 'Half day' ? 0.5 : 1;
     const ta = Boolean(fd.get('taFlag'));
     const site = fd.get('siteLabel') || '';
     try {
       setBusy(true, 'Saving…');
-      if (status === 'Present' && ids.length >= 1 && total >= 1) {
+      if (status === 'Present' && ids.length > 1) {
         await API.post('/attendance/distribute', {
           date,
-          totalHajiri: total,
+          totalHajiri: units,
           userIds: ids,
           taFlag: ta,
           siteLabel: site
@@ -5331,7 +5484,7 @@ async function openQuickAttendance({ siteLabel, hint } = {}) {
             userId: id,
             status,
             date,
-            hajiri: status === 'Absent' ? 0 : total,
+            hajiri: status === 'Absent' ? 0 : units,
             siteLabel: site,
             taFlag: status === 'Absent' ? false : ta
           });
@@ -5351,7 +5504,7 @@ async function openQuickAttendance({ siteLabel, hint } = {}) {
 
 async function distributeHajiri() {
   const ids = [...document.querySelectorAll('[data-split-id]:checked')].map((el) => Number(el.dataset.splitId));
-  const total = Number(document.getElementById('splitTotal')?.value);
+  const total = parseHajiri(document.getElementById('splitTotal')?.value);
   if (!ids.length) return toast('Tick the partners who did the work');
   if (!(total > 0)) return toast('Enter total hajari / work-days');
   try {
@@ -5376,7 +5529,7 @@ async function togglePartnerTa(userId) {
   const on = !(a.dayDetail && a.dayDetail.taFlag);
   const status = a.today && a.today !== 'Absent' ? a.today : 'Present';
   await markOneAttendance(userId, status, {
-    hajiri: a.dayDetail?.hajiri != null ? a.dayDetail.hajiri : 1,
+      hajiri: parseHajiri(a.dayDetail?.hajiri) > 0 ? parseHajiri(a.dayDetail.hajiri) : 1,
     taFlag: on
   });
 }
@@ -5388,7 +5541,7 @@ async function markTaAllPresent() {
       userId: a.id,
       status: a.today,
       date: state.attendanceDate,
-      hajiri: a.dayDetail?.hajiri,
+      hajiri: parseHajiri(a.dayDetail?.hajiri) > 0 ? parseHajiri(a.dayDetail.hajiri) : undefined,
       taFlag: true
     });
   }
@@ -5433,8 +5586,8 @@ function dismissOpsPopup() {
 
 async function loadAttendanceData() {
   const q = new URLSearchParams({
-    month: state.attendanceMonth || new Date().toISOString().slice(0, 7),
-    date: state.attendanceDate || new Date().toISOString().slice(0, 10)
+    month: state.attendanceMonth || localYmd().slice(0, 7),
+    date: state.attendanceDate || localYmd()
   });
   const d = await API.get(`/attendance?${q}`);
   state.attendance = d.attendance || [];
@@ -5449,7 +5602,7 @@ async function markOneAttendance(userId, status, extra = {}) {
   try {
     const rowType = (state.attendanceRowType || {})[Number(userId)];
     const workType = rowType || document.getElementById('dayWorkType')?.value || 'daily_wage';
-    const date = state.attendanceDate || new Date().toISOString().slice(0, 10);
+    const date = state.attendanceDate || localYmd();
     await API.post('/attendance', {
       userId: Number(userId) || API.user.id,
       status,
@@ -5468,7 +5621,7 @@ async function markOneAttendance(userId, status, extra = {}) {
 async function applyDayTypeToAll() {
   try {
     const workType = document.getElementById('dayWorkType')?.value || 'daily_wage';
-    const date = state.attendanceDate || new Date().toISOString().slice(0, 10);
+    const date = state.attendanceDate || localYmd();
     state.attendanceAllType = workType;
     state.attendanceRowType = {};
     const marked = state.attendance.filter((a) => a.dayDetail);
@@ -5478,7 +5631,7 @@ async function applyDayTypeToAll() {
         status: a.today,
         workType,
         date,
-        hajiri: a.dayDetail.hajiri
+        hajiri: parseHajiri(a.dayDetail.hajiri) > 0 ? parseHajiri(a.dayDetail.hajiri) : undefined
       });
     }
     toast(`${workType === 'contract' ? 'Contract' : 'Daily wage'} applied to ${marked.length} on ${date}`);
@@ -5492,7 +5645,7 @@ async function applyDayTypeToAll() {
 async function markAttendanceAll(status = 'Present') {
   try {
     const workType = document.getElementById('dayWorkType')?.value || 'daily_wage';
-    const date = state.attendanceDate || new Date().toISOString().slice(0, 10);
+    const date = state.attendanceDate || localYmd();
     const data = await API.post('/attendance', { markAll: true, status, workType, date });
     toast(`Marked ${data.marked} on ${date} · ${status}`);
     await loadAttendanceData();
@@ -5507,7 +5660,7 @@ function openAttendanceDetail(userId) {
   const a = state.attendance.find((x) => String(x.id) === String(userId));
   if (!a) return;
   const d = a.dayDetail || {};
-  const date = state.attendanceDate || new Date().toISOString().slice(0, 10);
+  const date = state.attendanceDate || localYmd();
   openSheet(`
     <h2>Hajari detail</h2>
     <p class="meta">${esc(a.name)} · ${esc(date)}</p>
@@ -5519,7 +5672,7 @@ function openAttendanceDetail(userId) {
           <option value="Absent" ${a.today === 'Absent' ? 'selected' : ''}>Absent</option>
         </select>
       </label>
-      <label>Hajari units<input name="hajiri" type="number" min="0" step="0.5" value="${d.hajiri != null ? d.hajiri : a.today === 'Present' ? 1 : a.today === 'Half day' ? 0.5 : 0}" /></label>
+      <label>Hajari units (2.1, 0.5, 3.33…)<input name="hajiri" type="number" min="0" step="any" value="${d.hajiri > 0 ? fmtHajiri(d.hajiri) : a.today === 'Present' ? 1 : a.today === 'Half day' ? 0.5 : 0}" /></label>
       <label>Site / party<input name="siteLabel" value="${esc(d.siteLabel || '')}" placeholder="e.g. Kandivali · RCL" /></label>
       <label>People with them<input name="crewCount" type="number" min="0" step="1" value="${d.crewCount || 1}" /></label>
       <label>Work doing<textarea name="workDone" rows="2" placeholder="Slab piping, box fitting…">${esc(d.workDone || '')}</textarea></label>
@@ -5533,7 +5686,7 @@ function openAttendanceDetail(userId) {
     const fd = new FormData(e.target);
     closeSheet();
     await markOneAttendance(a.id, fd.get('status'), {
-      hajiri: fd.get('hajiri'),
+      hajiri: parseHajiri(fd.get('hajiri')),
       siteLabel: fd.get('siteLabel'),
       crewCount: fd.get('crewCount'),
       workDone: fd.get('workDone'),

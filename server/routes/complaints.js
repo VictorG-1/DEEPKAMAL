@@ -11,6 +11,14 @@ const PRIORITIES = ['Low', 'Normal', 'High', 'Urgent'];
 const STATUSES = ['Open', 'In progress', 'Resolved', 'Closed'];
 const MAX_PHOTO_CHARS = 1_800_000; // ~1.3MB base64 JPEG after client compress
 
+function ymd(v) {
+  if (v == null || v === '') return null;
+  if (v instanceof Date && !Number.isNaN(v.getTime())) return v.toISOString().slice(0, 10);
+  const s = String(v);
+  const m = s.match(/^(\d{4}-\d{2}-\d{2})/);
+  return m ? m[1] : s.slice(0, 10);
+}
+
 function mapComplaint(row, { includePhoto = false } = {}) {
   if (!row) return null;
   const out = {
@@ -20,6 +28,8 @@ function mapComplaint(row, { includePhoto = false } = {}) {
     customerName: row.customer_name || null,
     customerPhone: row.customer_phone || null,
     clientId: row.client_id,
+    clientName: row.client_name || null,
+    issueDate: ymd(row.issue_date),
     orderId: row.order_id,
     ticketCode: row.ticket_code,
     category: row.category,
@@ -73,18 +83,20 @@ function parseCoord(v) {
 
 async function nextComplaintCode() {
   const row = await db.prepare(`SELECT COALESCE(MAX(id), 0) AS m FROM complaints`).get();
-  const n = Number(row?.m || 0) + 1;
+  const last = await db.prepare(`SELECT code FROM complaints ORDER BY id DESC LIMIT 1`).get();
+  let n = Number(row?.m || 0) + 1;
+  const m = String(last?.code || '').match(/(\d+)\s*$/);
+  if (m) n = Math.max(n, Number(m[1]) + 1);
   return `CMP-${String(n).padStart(4, '0')}`;
 }
 
+const COMPLAINT_SELECT = `SELECT c.*, u.name AS customer_name, u.phone AS customer_phone, cl.name AS client_name
+       FROM complaints c
+       LEFT JOIN users u ON u.id = c.customer_user_id
+       LEFT JOIN clients cl ON cl.id = c.client_id`;
+
 async function loadComplaint(id) {
-  return db
-    .prepare(
-      `SELECT c.*, u.name AS customer_name, u.phone AS customer_phone
-       FROM complaints c LEFT JOIN users u ON u.id = c.customer_user_id
-       WHERE c.id = ?`
-    )
-    .get(id);
+  return db.prepare(`${COMPLAINT_SELECT} WHERE c.id = ?`).get(id);
 }
 
 async function customerOtpTarget(complaint) {
@@ -118,24 +130,21 @@ router.get('/', requireAuth, async (req, res) => {
   if (role === 'customer') {
     rows = await db
       .prepare(
-        `SELECT c.*, u.name AS customer_name, u.phone AS customer_phone
-         FROM complaints c
-         LEFT JOIN users u ON u.id = c.customer_user_id
+        `${COMPLAINT_SELECT}
          WHERE c.customer_user_id = ?
-         ORDER BY c.id DESC
-         LIMIT 100`
+         ORDER BY COALESCE(c.issue_date, c.created_at) DESC, c.id DESC
+         LIMIT 200`
       )
       .all(req.user.id);
   } else if (role === 'admin' || role === 'manager') {
     rows = await db
       .prepare(
-        `SELECT c.*, u.name AS customer_name, u.phone AS customer_phone
-         FROM complaints c
-         LEFT JOIN users u ON u.id = c.customer_user_id
+        `${COMPLAINT_SELECT}
          ORDER BY
            CASE c.status WHEN 'Open' THEN 0 WHEN 'In progress' THEN 1 WHEN 'Resolved' THEN 2 ELSE 3 END,
+           COALESCE(c.issue_date, c.created_at) DESC,
            c.id DESC
-         LIMIT 200`
+         LIMIT 300`
       )
       .all();
   } else {
@@ -173,7 +182,9 @@ router.post('/', requireAuth, async (req, res) => {
     longitude,
     locationAccuracy,
     locationLabel,
-    photoData
+    photoData,
+    clientId: bodyClientId,
+    issueDate
   } = req.body || {};
   const sub = String(subject || '').trim();
   if (!sub) return res.status(400).json({ error: 'Subject is required' });
@@ -199,7 +210,7 @@ router.post('/', requireAuth, async (req, res) => {
     return res.status(400).json({ error: 'Capture a photo for the complaint' });
   }
 
-  let customerUserId = req.user.id;
+  let customerUserId = null;
   let clientId = null;
 
   if (req.user.role === 'customer') {
@@ -212,6 +223,19 @@ router.post('/', requireAuth, async (req, res) => {
     if (!u) return res.status(400).json({ error: 'Customer not found' });
     clientId = u.client_id;
   }
+  if (bodyClientId) {
+    const cl = await db.prepare(`SELECT id FROM clients WHERE id = ?`).get(Number(bodyClientId));
+    if (!cl) return res.status(400).json({ error: 'Client not found' });
+    clientId = cl.id;
+  }
+  if ((req.user.role === 'admin' || req.user.role === 'manager') && !clientId) {
+    return res.status(400).json({ error: 'Select a client for this complaint' });
+  }
+  const todayIst = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const issue =
+    issueDate && /^\d{4}-\d{2}-\d{2}$/.test(String(issueDate).slice(0, 10))
+      ? String(issueDate).slice(0, 10)
+      : todayIst;
 
   const orderIdVal = orderId === '' || orderId == null ? null : Number(orderId);
   const ticketVal = ticketCode ? String(ticketCode).trim() : null;
@@ -228,8 +252,8 @@ router.post('/', requireAuth, async (req, res) => {
             `INSERT INTO complaints (
                code, customer_user_id, client_id, order_id, ticket_code,
                category, subject, details, priority, status,
-               latitude, longitude, location_accuracy, location_label, photo_data
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Open', ?, ?, ?, ?, ?)`
+               latitude, longitude, location_accuracy, location_label, photo_data, issue_date
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Open', ?, ?, ?, ?, ?, ?)`
           )
           .run(
             code,
@@ -245,7 +269,8 @@ router.post('/', requireAuth, async (req, res) => {
             lng,
             acc,
             label,
-            photo
+            photo,
+            issue
           );
         break;
       } catch (err) {

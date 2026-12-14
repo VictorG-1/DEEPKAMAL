@@ -4,28 +4,34 @@ const { requireAuth, requireRole } = require('../middleware/auth');
 
 const router = express.Router();
 
+function roundHajiri(n) {
+  return Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+}
+
+function parseHajiri(raw) {
+  if (raw == null || raw === '') return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return null;
+  return roundHajiri(n);
+}
+
+/** Count every decimal hajiri (2.1, 0.5, 3.33…). 0 on Present/Half is treated as missing. */
+function dayUnits(status, hajiri) {
+  if (status === 'Absent') return 0;
+  const n = parseHajiri(hajiri);
+  if (n != null && n > 0) return n;
+  if (status === 'Half day') return 0.5;
+  if (status === 'Present') return 1;
+  return 0;
+}
+
 function creditFor(status, dailyWage, hajiri, taFlag, taRate) {
   if (status === 'Absent') return 0;
   const w = Number(dailyWage) || 0;
-  const units =
-    hajiri != null && Number.isFinite(Number(hajiri))
-      ? Number(hajiri)
-      : status === 'Half day'
-        ? 0.5
-        : status === 'Present'
-          ? 1
-          : 0;
+  const units = dayUnits(status, hajiri);
   let pay = Math.round(units * w * 100) / 100;
   if (taFlag) pay = Math.round((pay + (Number(taRate) || 0)) * 100) / 100;
   return pay;
-}
-
-function dayUnits(status, hajiri) {
-  if (status === 'Absent') return 0;
-  if (hajiri != null && Number.isFinite(Number(hajiri))) return Number(hajiri);
-  if (status === 'Present') return 1;
-  if (status === 'Half day') return 0.5;
-  return 0;
 }
 
 function monthKey(day) {
@@ -37,11 +43,15 @@ function daysInMonth(ym) {
   return new Date(y, m, 0).getDate();
 }
 
+function todayIso() {
+  return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+}
+
 async function recalcWageBalance(userId, month = monthKey(new Date().toISOString().slice(0, 10))) {
   const user = await db.prepare('SELECT id, daily_wage, ta_rate FROM users WHERE id = ?').get(userId);
   if (!user) return 0;
   const days = await db
-    .prepare(`SELECT status, hajiri, ta_flag FROM attendance WHERE user_id = ? AND strftime('%Y-%m', date) = ?`)
+    .prepare(`SELECT status, hajiri, ta_flag FROM attendance WHERE user_id = ? AND substr(CAST(date AS TEXT), 1, 7) = ?`)
     .all(userId, month);
   let earned = 0;
   for (const d of days) earned += creditFor(d.status, user.daily_wage, d.hajiri, d.ta_flag, user.ta_rate);
@@ -50,7 +60,7 @@ async function recalcWageBalance(userId, month = monthKey(new Date().toISOString
       .prepare(
         `SELECT COALESCE(SUM(amount), 0) AS s FROM salary_claims
        WHERE user_id = ? AND status IN ('Pending','Approved','Paid')
-         AND strftime('%Y-%m', created_at) = ?`
+         AND substr(CAST(created_at AS TEXT), 1, 7) = ?`
       )
       .get(userId, month)
   ).s;
@@ -58,7 +68,7 @@ async function recalcWageBalance(userId, month = monthKey(new Date().toISOString
     await db
       .prepare(
         `SELECT COALESCE(SUM(advance_amount), 0) AS s FROM attendance
-         WHERE user_id = ? AND strftime('%Y-%m', date) = ?`
+         WHERE user_id = ? AND substr(CAST(date AS TEXT), 1, 7) = ?`
       )
       .get(userId, month)
   ).s;
@@ -93,14 +103,7 @@ async function upsertAttendance(
 
   const checkIn = latitude != null && longitude != null ? new Date().toISOString() : null;
   const wt = workType || user.engagement_type || 'daily_wage';
-  const units =
-    hajiri != null && hajiri !== ''
-      ? Number(hajiri)
-      : status === 'Present'
-        ? 1
-        : status === 'Half day'
-          ? 0.5
-          : 0;
+  const units = dayUnits(status, hajiri);
 
   await db
     .prepare(
@@ -161,8 +164,8 @@ async function upsertAttendance(
 }
 
 router.get('/', requireAuth, requireRole('admin', 'manager', 'resource'), async (req, res) => {
-  const month = req.query.month || new Date().toISOString().slice(0, 7);
-  const day = req.query.date || new Date().toISOString().slice(0, 10);
+  const month = req.query.month || todayIso().slice(0, 7);
+  const day = req.query.date || todayIso();
   let resources = await db
     .prepare(
       `SELECT id, name, initials, avatar_color, job_title, department, team, daily_wage, ta_rate, wage_balance, claims_this_month,
@@ -182,7 +185,7 @@ router.get('/', requireAuth, requireRole('admin', 'manager', 'resource'), async 
       const days = await db
         .prepare(
           `SELECT date, status, hajiri, crew_count, work_done, site_label, advance_amount, work_type, ta_flag
-           FROM attendance WHERE user_id = ? AND strftime('%Y-%m', date) = ?`
+           FROM attendance WHERE user_id = ? AND substr(CAST(date AS TEXT), 1, 7) = ?`
         )
         .all(r.id, month);
 
@@ -192,7 +195,7 @@ router.get('/', requireAuth, requireRole('admin', 'manager', 'resource'), async 
       const byDate = {};
       for (const d of days) {
         const units = dayUnits(d.status, d.hajiri);
-        presentDays += units;
+        presentDays = roundHajiri(presentDays + units);
         advances += Number(d.advance_amount || 0);
         const ta = Boolean(Number(d.ta_flag || 0)) && d.status !== 'Absent';
         if (ta) taDays += 1;
@@ -218,7 +221,7 @@ router.get('/', requireAuth, requireRole('admin', 'manager', 'resource'), async 
         department: r.department || r.team || '',
         rate: r.daily_wage,
         taRate: Number(r.ta_rate || 0),
-        days: Math.round(presentDays * 100) / 100,
+        days: roundHajiri(presentDays),
         taDays,
         payable: Math.round((presentDays * r.daily_wage + taDays * Number(r.ta_rate || 0)) * 100) / 100,
         advances: Math.round(advances * 100) / 100,
@@ -231,7 +234,8 @@ router.get('/', requireAuth, requireRole('admin', 'manager', 'resource'), async 
         selectedDate: day,
         dayDetail: dayRow,
         register: byDate,
-        hiddenInAttendance: Boolean(Number(r.hidden_in_attendance || 0)),
+        hiddenInAttendance:
+          Number(r.hidden_in_attendance) === 1 || r.hidden_in_attendance === true || r.hidden_in_attendance === '1',
         geo: null
       };
     })
@@ -271,7 +275,7 @@ router.post('/', requireAuth, requireRole('admin'), async (req, res) => {
     advanceAmount,
     taFlag
   } = req.body || {};
-  const day = date || new Date().toISOString().slice(0, 10);
+  const day = date && /^\d{4}-\d{2}-\d{2}$/.test(String(date).slice(0, 10)) ? String(date).slice(0, 10) : todayIso();
 
   if (!status || !['Present', 'Half day', 'Absent'].includes(status)) {
     return res.status(400).json({ error: 'Valid status is required (Present, Half day, Absent)' });
@@ -280,7 +284,7 @@ router.post('/', requireAuth, requireRole('admin'), async (req, res) => {
   const extras = {
     siteId: siteId || null,
     workType: workType || null,
-    hajiri: hajiri != null && hajiri !== '' ? Number(hajiri) : null,
+    hajiri: parseHajiri(hajiri),
     crewCount: crewCount != null ? Number(crewCount) : null,
     workDone: workDone || null,
     siteLabel: siteLabel || null,
@@ -330,14 +334,14 @@ router.post('/', requireAuth, requireRole('admin'), async (req, res) => {
 
 router.post('/distribute', requireAuth, requireRole('admin'), async (req, res) => {
   const { date, totalHajiri, userIds, taFlag, siteLabel, workDone, workType } = req.body || {};
-  const day = date || new Date().toISOString().slice(0, 10);
+  const day = date && /^\d{4}-\d{2}-\d{2}$/.test(String(date).slice(0, 10)) ? String(date).slice(0, 10) : todayIso();
   const ids = [...new Set((userIds || []).map((id) => Number(id)).filter(Boolean))];
-  const total = Number(totalHajiri);
+  const total = parseHajiri(totalHajiri);
   if (!ids.length) return res.status(400).json({ error: 'Select at least one partner' });
   if (!(total > 0)) return res.status(400).json({ error: 'Total hajari / work-days must be greater than 0' });
   const n = ids.length;
-  const base = Math.floor((total / n) * 100) / 100;
-  const shares = ids.map((_, i) => (i === n - 1 ? Math.round((total - base * (n - 1)) * 100) / 100 : base));
+  const base = roundHajiri(Math.floor((total / n) * 100) / 100);
+  const shares = ids.map((_, i) => (i === n - 1 ? roundHajiri(total - base * (n - 1)) : base));
   await db.transaction(async () => {
     for (let i = 0; i < ids.length; i++) {
       await upsertAttendance(ids[i], 'Present', day, {
@@ -365,10 +369,17 @@ router.post('/visibility', requireAuth, requireRole('admin'), async (req, res) =
   if (!id) return res.status(400).json({ error: 'userId is required' });
   const user = await db.prepare(`SELECT id FROM users WHERE id = ? AND role = 'resource'`).get(id);
   if (!user) return res.status(404).json({ error: 'Partner not found' });
-  await db
-    .prepare(`UPDATE users SET hidden_in_attendance = ? WHERE id = ?`)
-    .run(hidden ? 1 : 0, id);
-  res.json({ ok: true, userId: id, hidden: Boolean(hidden) });
+  const flag =
+    hidden === true || hidden === 1 || hidden === '1' || String(hidden).toLowerCase() === 'true' ? 1 : 0;
+  await db.prepare(`UPDATE users SET hidden_in_attendance = ? WHERE id = ?`).run(flag, id);
+  const row = await db
+    .prepare(`SELECT id, COALESCE(hidden_in_attendance, 0) AS hidden_in_attendance FROM users WHERE id = ?`)
+    .get(id);
+  res.json({
+    ok: true,
+    userId: id,
+    hidden: Number(row?.hidden_in_attendance) === 1
+  });
 });
 
 router.post('/claim', requireAuth, requireRole('resource'), async (req, res) => {

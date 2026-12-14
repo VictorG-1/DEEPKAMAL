@@ -122,8 +122,8 @@ window.DKExtras = {
               const meta = [
                 c.category,
                 c.priority,
-                c.customerName && !isCustomer ? c.customerName : null,
-                c.createdAt ? String(c.createdAt).slice(0, 10) : null,
+                !isCustomer ? c.clientName || c.customerName : null,
+                c.issueDate || (c.createdAt ? String(c.createdAt).slice(0, 10) : null),
                 c.latitude != null && c.longitude != null
                   ? `${Number(c.latitude).toFixed(5)}, ${Number(c.longitude).toFixed(5)}`
                   : null
@@ -161,6 +161,7 @@ window.DKExtras = {
                 ${photo}
                 <div class="complaint-body">
                   <strong>${esc(c.code)} · ${esc(c.subject)}</strong>
+                  ${c.clientName ? `<small>Client: ${esc(c.clientName)}${c.issueDate ? ` · issue ${esc(c.issueDate)}` : ''}</small>` : c.issueDate ? `<small>Issue ${esc(c.issueDate)}</small>` : ''}
                   <small>${esc(meta)}</small>
                   ${c.details ? `<small>${esc(c.details)}</small>` : ''}
                   ${loc}

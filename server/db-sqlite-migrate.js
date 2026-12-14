@@ -478,6 +478,7 @@ module.exports = function migrateSqlite(db) {
   addCol('complaints', 'location_label', 'TEXT');
   addCol('complaints', 'photo_data', 'TEXT');
   addCol('complaints', 'close_verified_at', 'TEXT');
+  addCol('complaints', 'issue_date', 'TEXT');
   addCol('clients', 'amc_expires', 'TEXT');
   addCol('materials', 'reorder_level', 'REAL DEFAULT 50');
   addCol('inventory_stock', 'reorder_level', 'REAL');

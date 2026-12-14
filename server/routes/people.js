@@ -33,7 +33,8 @@ function mapPerson(u) {
     },
     wageBalance: u.wage_balance,
     claimsThisMonth: u.claims_this_month,
-    hiddenInAttendance: Boolean(Number(u.hidden_in_attendance || 0))
+    hiddenInAttendance:
+      Number(u.hidden_in_attendance) === 1 || u.hidden_in_attendance === true || u.hidden_in_attendance === '1'
   };
 }
 
