@@ -654,6 +654,8 @@ a.role-tile:visited { color: inherit; }
   min-width: 0;
   max-width: 100%;
 }
+.refresh-btn { padding: 8px 12px; font-size: .82rem; white-space: nowrap; }
+.refresh-btn.is-spinning { opacity: .7; pointer-events: none; }
 #topCta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: flex-end; }
 #topCta .btn-primary,
 #topCta .btn-secondary {

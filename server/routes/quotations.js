@@ -481,7 +481,7 @@ async function resolveLines(rawItems, gstMode = 'exclusive', { allowEmpty = fals
     const description = String(item.description || material?.name || '').trim();
     if (!description) throw Object.assign(new Error('Each line needs a description'), { status: 400 });
     const qty = Number(item.qty);
-    const rate = item.rate != null ? Number(item.rate) : Number(material?.rate || 0);
+    const rate = material ? Number(material.rate || 0) : Number(item.rate != null ? item.rate : 0);
     if (!(qty > 0)) throw Object.assign(new Error('Quantity must be greater than 0'), { status: 400 });
     let gstPct = item.gstPct != null ? Number(item.gstPct) : Number(material?.gst_pct ?? 18);
     if (gstPct !== 0) gstPct = 18;

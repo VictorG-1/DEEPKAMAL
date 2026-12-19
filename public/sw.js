@@ -1,4 +1,4 @@
-const CACHE_NAME = 'deepkamal-shell-v68';
+const CACHE_NAME = 'deepkamal-shell-v70';
 const SHELL = [
   './app.webmanifest',
   './deepkamal-logo-cropped.png'

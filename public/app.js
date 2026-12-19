@@ -1360,6 +1360,10 @@ function logout() {
     e.stopPropagation();
     logout();
   };
+  document.getElementById('refreshBtn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    refreshWorkspace({ silent: false });
+  });
   document.getElementById('side')?.querySelector('.side-user')?.addEventListener('click', (e) => {
     if (e.target.closest('#logoutBtn')) return;
     if (!API.user) return;
@@ -1386,7 +1390,7 @@ function logout() {
     }
   });
 
-async function loadAll() {
+async function loadAll(opts = {}) {
   const role = API.user.role;
 
   // Wave 1 — only what home screens need (keeps first paint fast on Vercel)
@@ -1526,12 +1530,68 @@ async function loadAll() {
           .catch(() => {})
       );
     }
-    Promise.all(second)
+    const secondDone = Promise.all(second)
       .then(() => {
-        if (document.body.classList.contains('in-app')) render();
+        if (!opts.waitAll && document.body.classList.contains('in-app')) render();
       })
       .catch(() => {});
+    if (opts.waitAll) await secondDone;
   }
+}
+
+function liveRefreshBlocked() {
+  if (!document.body.classList.contains('in-app')) return true;
+  if (document.hidden) return true;
+  if (document.body.classList.contains('is-busy')) return true;
+  const sheet = document.getElementById('sheet');
+  if (sheet && !sheet.hidden) return true;
+  const popup = document.getElementById('opsPopup');
+  if (popup && !popup.hidden) return true;
+  const ae = document.activeElement;
+  if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) && ae.type !== 'button' && ae.type !== 'submit') {
+    return true;
+  }
+  return false;
+}
+
+async function refreshWorkspace({ silent = false } = {}) {
+  if (!['admin', 'manager'].includes(API.user?.role)) return;
+  if (state._refreshing) return;
+  if (silent && liveRefreshBlocked()) return;
+  state._refreshing = true;
+  const btn = document.getElementById('refreshBtn');
+  if (btn) {
+    btn.classList.add('is-spinning');
+    btn.disabled = true;
+  }
+  try {
+    if (!silent) setBusy(true, 'Refreshing…');
+    await loadAll({ waitAll: true });
+    await ensureViewData(state.view);
+    if (!silent || !liveRefreshBlocked()) render();
+    if (!silent) toast('Refreshed from database');
+  } catch (err) {
+    if (!silent) toast(err.message || 'Could not refresh');
+  } finally {
+    state._refreshing = false;
+    if (btn) {
+      btn.classList.remove('is-spinning');
+      btn.disabled = false;
+    }
+    if (!silent) setBusy(false);
+  }
+}
+
+function startLiveRefresh() {
+  if (window.__dkLiveTimer) clearInterval(window.__dkLiveTimer);
+  if (window.__dkAlertTimer) {
+    clearInterval(window.__dkAlertTimer);
+    window.__dkAlertTimer = null;
+  }
+  if (!['admin', 'manager'].includes(API.user?.role)) return;
+  window.__dkLiveTimer = setInterval(() => {
+    refreshWorkspace({ silent: true });
+  }, 20000);
 }
 
 function setChrome() {
@@ -1566,6 +1626,12 @@ function setChrome() {
       goView(a.dataset.view);
     };
   });
+
+  const refreshBtn = document.getElementById('refreshBtn');
+  if (refreshBtn) {
+    const ops = user.role === 'admin' || user.role === 'manager';
+    refreshBtn.hidden = !ops;
+  }
 
   const mobile = user.role === 'customer' || user.role === 'resource';
   document.getElementById('app').classList.toggle('mobile-tabs', mobile);
@@ -2430,8 +2496,10 @@ function catalogRateCell(item) {
 function addMaterialToQuote(mat) {
   if (!mat) return;
   const existing = state.quoteLines.find((l) => l.materialId === mat.id);
-  if (existing) existing.qty = Number(existing.qty) + 1;
-  else {
+  if (existing) {
+    existing.qty = Number(existing.qty) + 1;
+    existing.rate = Number(mat.rate) || 0;
+  } else {
     state.quoteLines.push({
       materialId: mat.id,
       sku: mat.sku,
@@ -2615,7 +2683,7 @@ function renderQuoteBuilder() {
   const revBanner = revising
     ? `<div class="panel" style="margin-bottom:12px"><div class="panel-h"><div>
         <h2>Revision ${Number(m.currentRevision || 1)} → ${Number(m.currentRevision || 1) + 1}</h2>
-        <p>${esc(m.quoteCode || '')} · Owner/manager edits BOQ from the customer note. Change lines, qty, rate, GST.</p></div></div>
+        <p>${esc(m.quoteCode || '')} · Owner/manager edits BOQ from the customer note. Change lines, qty, GST. Product rate is set in Products.</p></div></div>
         <label class="full">What changed in this revision
           <textarea id="qm-revisionNote" rows="2" placeholder="e.g. Reduced lighting qty, added extra MCB, GST 18%">${esc(m.revisionNote || '')}</textarea>
         </label>
@@ -2677,7 +2745,7 @@ function renderQuoteBuilder() {
   const boqBlock =
     mode !== 'point_wise'
       ? `<div class="panel-h" style="margin-top:18px"><div><h2>Bill of quantities</h2>
-          <p>${lines.length} lines · ${esc(modeHint)}</p></div>
+          <p>${lines.length} lines · ${esc(modeHint)} · product rate comes from Products (not edited here)</p></div>
           <button type="button" class="btn-secondary" id="addBlankBoqLine">+ Blank labour line</button></div>
         <div class="boq-inline-search">
           <label>Search &amp; add material / labour (one after another)
@@ -2711,7 +2779,11 @@ function renderQuoteBuilder() {
                     ? `<span class="muted">${esc(l.unit || 'Nos')}</span>`
                     : `<select class="tiny" data-line-unit="${i}">${unitOptions(l.unit || 'Nos')}</select>`
                 }</td>
-                <td><input class="qty" data-line-rate="${i}" type="number" min="0" step="0.01" value="${l.rate}" /></td>
+                <td>${
+                  l.materialId
+                    ? `<span class="num">${money(l.rate)}</span><div class="muted">product</div>`
+                    : `<input class="qty" data-line-rate="${i}" type="number" min="0" step="0.01" value="${l.rate}" />`
+                }</td>
                 <td><input class="qty" data-line-disc="${i}" type="number" min="0" max="100" step="0.1" value="${lineDiscPct(l)}" title="Line discount %" /></td>
                 <td><select class="qty gst-pct-input" data-line-gst="${i}" title="GST %">
                   <option value="0" ${lineGstPct(l) === 0 ? 'selected' : ''}>0</option>
@@ -2746,7 +2818,7 @@ function renderQuoteBuilder() {
   const catalogPanel =
     mode !== 'point_wise'
       ? `<aside class="panel quote-catalog">
-        <div class="panel-h"><div><h2>Products</h2><p>${catItems.length} items · tap name to add · edit ₹0 (or any rate) then add</p></div></div>
+        <div class="panel-h"><div><h2>Products</h2><p>${catItems.length} items · tap name to add · change rate here (BOQ uses this rate)</p></div></div>
         <input class="search" id="quoteCatSearch" type="search" autocomplete="off" placeholder="Search product / SKU…" value="${esc(state.quoteCatQuery || '')}" />
         <div class="chips" style="margin-top:8px">
           <button type="button" class="chip ${catActive === 'all' ? 'active' : ''}" data-qcat="all">All</button>
@@ -5212,20 +5284,42 @@ function bindBoqHitActions() {
   });
 }
 
+function applyProductRateToQuoteLines(id, rate) {
+  let changed = false;
+  (state.quoteLines || []).forEach((l) => {
+    if (String(l.materialId) === String(id) && Number(l.rate) !== Number(rate)) {
+      l.rate = Number(rate) || 0;
+      changed = true;
+    }
+  });
+  return changed;
+}
+
 async function saveCatalogMaterialRate(id, raw) {
   const n = Number(raw);
   const rate = Number.isFinite(n) && n >= 0 ? Math.round((n + Number.EPSILON) * 100) / 100 : 0;
   const mat = state.materials.find((m) => String(m.id) === String(id));
-  if (mat && Number(mat.rate) === rate) return;
+  const sameMat = mat && Number(mat.rate) === rate;
   if (mat) mat.rate = rate;
-  try {
-    const data = await API.patch(`/materials/${id}`, { rate });
-    if (data.material) {
-      const idx = state.materials.findIndex((m) => String(m.id) === String(id));
-      if (idx >= 0) state.materials[idx] = { ...state.materials[idx], ...data.material };
+  const linesChanged = applyProductRateToQuoteLines(id, rate);
+  if (sameMat && !linesChanged) return;
+  if (!sameMat) {
+    try {
+      const data = await API.patch(`/materials/${id}`, { rate });
+      if (data.material) {
+        const idx = state.materials.findIndex((m) => String(m.id) === String(id));
+        if (idx >= 0) state.materials[idx] = { ...state.materials[idx], ...data.material };
+      }
+    } catch (err) {
+      toast(err.message || 'Could not save rate');
     }
-  } catch (err) {
-    toast(err.message || 'Could not save rate');
+  }
+  if (linesChanged && (state.view === 'quote-new' || state.view === 'quote-detail')) {
+    const catList = document.querySelector('.quote-catalog .mat-list');
+    const scroll = catList ? catList.scrollTop : 0;
+    render();
+    const newList = document.querySelector('.quote-catalog .mat-list');
+    if (newList) newList.scrollTop = scroll;
   }
 }
 
@@ -5494,7 +5588,10 @@ function handleAppEnter(e) {
     const hits = boqSearchHits();
     if (hits.length) {
       const idx = Math.max(0, Math.min(state.quoteHitIndex || 0, hits.length - 1));
-      addMaterialToQuote(hits[idx]);
+      const mat = hits[idx];
+      const typed = document.querySelector('.boq-search-hits .hit-on [data-mat-rate]');
+      if (mat && typed) mat.rate = Number(typed.value) || 0;
+      addMaterialToQuote(mat);
       render();
       document.getElementById('boqLineSearch')?.focus();
       return;
@@ -6521,8 +6618,6 @@ function render() {
   else root.innerHTML = renderOpsHome();
   bindScreen();
   applyI18n(document.getElementById('app') || document);
-  bindNotifyDock();
-  paintNotifyDock();
 }
 
 async function enterApp() {
@@ -6562,20 +6657,7 @@ async function enterApp() {
   render();
   maybeShowOpsPopup(true);
   setTimeout(() => maybeShowOpsPopup(), 2500);
-  if (window.__dkAlertTimer) clearInterval(window.__dkAlertTimer);
-  window.__dkAlertTimer = setInterval(async () => {
-    if (!document.body.classList.contains('in-app')) return;
-    if (!['admin', 'manager'].includes(API.user?.role)) return;
-    try {
-      const [t, c] = await Promise.all([API.get('/tickets'), API.get('/complaints')]);
-      state.tickets = t.tickets || state.tickets;
-      state.complaints = c.complaints || state.complaints;
-      maybeShowOpsPopup();
-      refreshNotifyDock();
-    } catch (_) {
-      /* ignore */
-    }
-  }, 45000);
+  startLiveRefresh();
   if (API.user?.mustChangePassword) {
     setTimeout(() => {
       toast('Set your own password on Account');
