@@ -81,10 +81,15 @@ router.get('/:id/barcode', async (req, res) => {
 });
 
 router.post('/', requireAuth, requireRole('admin', 'manager'), async (req, res) => {
-  const { sku, category, name, unit, rate, gstPct, description, colorName, colorHex } = req.body || {};
-  if (!sku || !category || !name) {
-    return res.status(400).json({ error: 'sku, category and name are required' });
+  const { category, name, unit, rate, gstPct, description, colorName, colorHex } = req.body || {};
+  const productName = String(name || '').trim();
+  if (!productName) {
+    return res.status(400).json({ error: 'Product name is required' });
   }
+  const sku = String(req.body?.sku || '')
+    .trim()
+    .toUpperCase() || `DK-NW-${Date.now().toString(36).toUpperCase()}`;
+  const cat = String(category || 'CUSTOM').trim() || 'CUSTOM';
   try {
     const barcode = toBarcode(sku);
     const result = await db
@@ -93,9 +98,9 @@ router.post('/', requireAuth, requireRole('admin', 'manager'), async (req, res) 
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 9999)`
       )
       .run(
-        String(sku).toUpperCase(),
-        category,
-        name,
+        sku,
+        cat,
+        productName,
         unit || 'Nos',
         Number(rate) || 0,
         gstPct != null ? Number(gstPct) : 18,

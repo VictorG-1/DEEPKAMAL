@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en-IN">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -48,16 +48,16 @@
                 <dt>Serial</dt><dd>${esc(a.serialNo || '—')}</dd>
                 <dt>Location</dt><dd>${esc(a.locationNote || '—')}</dd>
                 <dt>Capacity</dt><dd>${esc(a.capacity || '—')}</dd>
-                <dt>Last service</dt><dd>${esc(a.lastServiceOn || '—')}</dd>
-                <dt>Next service</dt><dd>${esc(a.nextServiceDue || '—')}</dd>
-                <dt>Next refill</dt><dd>${esc(a.nextRefillDue || '—')}</dd>
-                <dt>Hydro test</dt><dd>${esc(a.nextHydroDue || '—')}</dd>
+                <dt>Last service</dt><dd>${esc(fmtDate(a.lastServiceOn))}</dd>
+                <dt>Next service</dt><dd>${esc(fmtDate(a.nextServiceDue))}</dd>
+                <dt>Next refill</dt><dd>${esc(fmtDate(a.nextRefillDue))}</dd>
+                <dt>Hydro test</dt><dd>${esc(fmtDate(a.nextHydroDue))}</dd>
               </dl>
               <div class="hist">
                 <h2 style="margin:0;font-size:1rem">Service history</h2>
                 ${(data.history || []).map((h) => `
                   <div class="row"><strong>${esc(h.eventType)}</strong>
-                  <span class="muted">${esc(h.notes || '')} · ${esc(h.userName || '')} · ${esc(h.createdAt || '')}</span></div>
+                  <span class="muted">${esc(h.notes || '')} · ${esc(h.userName || '')} · ${esc(fmtDate(h.createdAt))}</span></div>
                 `).join('') || '<p class="muted">No history yet</p>'}
               </div>
             </div>`;
@@ -66,6 +66,15 @@
         }
         function esc(v) {
           return String(v ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+        }
+        function fmtDate(v) {
+          if (v == null || v === '') return '—';
+          const s = String(v);
+          const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+          if (!iso) return s;
+          const t = s.match(/T(\d{2}:\d{2})/);
+          const dmy = `${iso[3]}-${iso[2]}-${iso[1].slice(-2)}`;
+          return t ? `${dmy} ${t[1]}` : dmy;
         }
       })();
     </script>

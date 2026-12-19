@@ -38,7 +38,7 @@ window.DKField = {
         .map(
           (m) =>
             `<div class="chat-bubble ${m.role === API.user.role ? 'mine' : ''}">
-              <strong>${esc(m.userName)}</strong> <span class="muted">${esc(m.role)} · ${esc(m.createdAt || '')}</span>
+              <strong>${esc(m.userName)}</strong> <span class="muted">${esc(m.role)} · ${esc(fmtDateTime(m.createdAt))}</span>
               <p>${esc(m.body)}</p>
             </div>`
         )

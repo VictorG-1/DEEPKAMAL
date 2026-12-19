@@ -5,11 +5,20 @@ const { queueNotification } = require('../lib/notify');
 
 const router = express.Router();
 
-router.get('/', requireAuth, requireRole('admin', 'manager'), async (_req, res) => {
-  const rows = (await db
-    .prepare(`SELECT * FROM notifications ORDER BY id DESC LIMIT 80`)
-    .all())
-    .map((n) => ({
+router.get('/', requireAuth, async (req, res) => {
+  let rows = await db.prepare(`SELECT * FROM notifications ORDER BY id DESC LIMIT 80`).all();
+  if (!['admin', 'manager'].includes(req.user.role)) {
+    const me = await db.prepare('SELECT phone, email FROM users WHERE id = ?').get(req.user.id);
+    const phone = String(me?.phone || '').replace(/\D/g, '');
+    const email = String(me?.email || '').toLowerCase();
+    rows = rows.filter((n) => {
+      const rec = String(n.recipient || '');
+      const recDigits = rec.replace(/\D/g, '');
+      return (phone && recDigits.includes(phone)) || (email && rec.toLowerCase().includes(email));
+    });
+  }
+  res.json({
+    notifications: rows.map((n) => ({
       id: n.id,
       channel: n.channel,
       recipient: n.recipient,
@@ -20,8 +29,8 @@ router.get('/', requireAuth, requireRole('admin', 'manager'), async (_req, res) 
       entityType: n.entity_type,
       entityId: n.entity_id,
       createdAt: n.created_at
-    }));
-  res.json({ notifications: rows });
+    }))
+  });
 });
 
 router.post('/send', requireAuth, requireRole('admin', 'manager'), async (req, res) => {

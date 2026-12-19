@@ -2,6 +2,7 @@ const express = require('express');
 const bcrypt = require('bcryptjs');
 const db = require('../db');
 const { requireAuth, requireRole } = require('../middleware/auth');
+const { setMonthWage, pickRate, loadAllRateRows, validMonth } = require('../lib/payroll');
 
 const router = express.Router();
 
@@ -59,7 +60,23 @@ router.get('/', requireAuth, requireRole('admin', 'manager', 'resource'), async 
   }
   sql += ` ORDER BY CASE role WHEN 'admin' THEN 0 WHEN 'manager' THEN 1 ELSE 2 END, name`;
   const people = (await db.prepare(sql).all(...params)).map(mapPerson);
-  res.json({ people, departments: DEPTS });
+  const month = validMonth(req.query.month);
+  if (month) {
+    const rates = await loadAllRateRows();
+    const byUser = {};
+    for (const r of rates || []) {
+      const uid = String(r.user_id);
+      (byUser[uid] ||= []).push(r);
+    }
+    for (const p of people) {
+      if (p.role !== 'resource') continue;
+      const picked = pickRate(byUser[String(p.id)] || [], month, p.dailyWage, p.taRate);
+      p.dailyWage = picked.dailyWage;
+      p.taRate = picked.taRate;
+      p.wageMonth = month;
+    }
+  }
+  res.json({ people, departments: DEPTS, month: month || null });
 });
 
 router.post('/', requireAuth, requireRole('admin'), async (req, res) => {
@@ -178,27 +195,25 @@ router.patch('/:id/kyc', requireAuth, requireRole('admin', 'manager'), async (re
 router.patch('/:id/payroll', requireAuth, requireRole('admin', 'manager'), async (req, res) => {
   const user = await db.prepare(`SELECT * FROM users WHERE id = ? AND role = 'resource'`).get(req.params.id);
   if (!user) return res.status(404).json({ error: 'Partner not found' });
-  const { dailyWage, taRate, department, jobTitle } = req.body || {};
+  const { dailyWage, taRate, department, jobTitle, month } = req.body || {};
   const dept =
     department && DEPTS.includes(department) ? department : department === '' ? null : user.department;
+  try {
+    if ((dailyWage != null && dailyWage !== '') || (taRate != null && taRate !== '')) {
+      await setMonthWage(user.id, month, { dailyWage, taRate });
+    }
+  } catch (err) {
+    return res.status(400).json({ error: err.message || 'Could not save month wage' });
+  }
   await db
     .prepare(
       `UPDATE users SET
-         daily_wage = COALESCE(?, daily_wage),
-         ta_rate = COALESCE(?, ta_rate),
          department = COALESCE(?, department),
          job_title = COALESCE(?, job_title),
          team = COALESCE(?, team)
        WHERE id = ?`
     )
-    .run(
-      dailyWage != null && dailyWage !== '' ? Number(dailyWage) : null,
-      taRate != null && taRate !== '' ? Number(taRate) : null,
-      dept,
-      jobTitle || null,
-      dept,
-      user.id
-    );
+    .run(dept, jobTitle || null, dept, user.id);
   const row = await db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
   res.json({ ok: true, person: mapPerson(row) });
 });
@@ -310,21 +325,28 @@ router.patch('/:id/ops', requireAuth, requireRole('admin'), async (req, res) => 
     if (!n.ok) return res.status(400).json({ error: 'Phone must be a valid 10-digit Indian mobile' });
     phoneNorm = n.number;
   }
+  if (dailyWage != null && dailyWage !== '') {
+    try {
+      await setMonthWage(user.id, req.body?.month, { dailyWage });
+    } catch (err) {
+      return res.status(400).json({ error: err.message || 'Could not save month wage' });
+    }
+  }
   await db
     .prepare(
       `UPDATE users SET
          engagement_type = ?,
          payment_locked = ?,
-         daily_wage = COALESCE(?, daily_wage),
          phone = COALESCE(?, phone)
        WHERE id = ?`
     )
-    .run(eng, locked, dailyWage != null ? Number(dailyWage) : null, phoneNorm, user.id);
+    .run(eng, locked, phoneNorm, user.id);
+  const row = await db.prepare('SELECT daily_wage FROM users WHERE id = ?').get(user.id);
   res.json({
     ok: true,
     engagementType: eng,
     paymentLocked: Boolean(locked),
-    dailyWage: dailyWage != null ? Number(dailyWage) : user.daily_wage
+    dailyWage: Number(row?.daily_wage != null ? row.daily_wage : user.daily_wage)
   });
 });
 

@@ -1,6 +1,7 @@
 const express = require('express');
 const db = require('../db');
 const { requireAuth, requireRole } = require('../middleware/auth');
+const { fmtDate } = require('../lib/dates');
 
 const router = express.Router();
 
@@ -249,11 +250,7 @@ router.post('/orders/:id/pay-balance', requireAuth, async (req, res) => {
 });
 
 function formatDate(iso) {
-  if (!iso) return '—';
-  return new Date(String(iso).replace(' ', 'T') + 'Z').toLocaleDateString('en-IN', {
-    day: 'numeric',
-    month: 'short'
-  });
+  return fmtDate(iso);
 }
 
 module.exports = router;

@@ -597,6 +597,7 @@ module.exports = function migrateSqlite(db) {
   addCol('attendance', 'crew_count', 'REAL DEFAULT 1');
   addCol('attendance', 'work_done', 'TEXT');
   addCol('attendance', 'site_label', 'TEXT');
+  addCol('attendance', 'client_id', 'INTEGER');
   addCol('attendance', 'advance_amount', 'REAL DEFAULT 0');
   addCol('quotation_items', 'discount_pct', 'REAL DEFAULT 0');
   addCol('users', 'hidden_in_attendance', 'INTEGER DEFAULT 0');
@@ -604,6 +605,30 @@ module.exports = function migrateSqlite(db) {
   addCol('users', 'ta_rate', 'REAL DEFAULT 0');
   addCol('quotations', 'revision_note', 'TEXT');
   addCol('quotations', 'revision_by', 'TEXT');
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS quotation_revision_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      quotation_id INTEGER NOT NULL REFERENCES quotations(id) ON DELETE CASCADE,
+      revision_no INTEGER NOT NULL,
+      material_id INTEGER,
+      description TEXT,
+      unit TEXT,
+      qty REAL,
+      rate REAL,
+      amount REAL,
+      sort_order INTEGER,
+      sku TEXT,
+      category TEXT,
+      hsn TEXT,
+      gst_pct REAL,
+      tax_amount REAL,
+      specs TEXT,
+      discount_pct REAL DEFAULT 0,
+      note TEXT,
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+  `);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_quote_rev_items ON quotation_revision_items (quotation_id, revision_no);`);
   addCol('attendance', 'ta_flag', 'INTEGER DEFAULT 0');
   db.exec(`
     CREATE TABLE IF NOT EXISTS partner_documents (
@@ -614,6 +639,26 @@ module.exports = function migrateSqlite(db) {
       mime TEXT,
       data TEXT,
       uploaded_by INTEGER REFERENCES users(id),
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+  `);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS partner_wage_rates (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      month TEXT NOT NULL,
+      daily_wage REAL NOT NULL DEFAULT 0,
+      ta_rate REAL NOT NULL DEFAULT 0,
+      created_at TEXT DEFAULT (datetime('now')),
+      UNIQUE (user_id, month)
+    );
+    CREATE TABLE IF NOT EXISTS partner_wage_payments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      pay_date TEXT NOT NULL,
+      amount REAL NOT NULL,
+      details TEXT,
+      created_by INTEGER REFERENCES users(id),
       created_at TEXT DEFAULT (datetime('now'))
     );
   `);

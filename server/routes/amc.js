@@ -2,6 +2,7 @@ const express = require('express');
 const db = require('../db');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { queueNotification } = require('../lib/notify');
+const { fmtDate } = require('../lib/dates');
 
 const router = express.Router();
 
@@ -86,7 +87,7 @@ router.post('/generate', requireAuth, requireRole('admin', 'manager'), async (re
           channel: c.phone ? 'whatsapp' : 'email',
           recipient: c.phone || c.email,
           subject: `AMC visit due · ${c.name}`,
-          body: `Preventive AMC visit scheduled around ${due}. DeepKamal will dispatch a technician.`,
+          body: `Preventive AMC visit scheduled around ${fmtDate(due)}. DeepKamal will dispatch a technician.`,
           entityType: 'client',
           entityId: c.id
         });

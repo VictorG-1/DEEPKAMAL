@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en-IN">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -13,7 +13,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Sora:wght@500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="styles.css?v=53" />
+    <link rel="stylesheet" href="styles.css?v=68" />
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
   </head>
   <body>
@@ -152,7 +152,7 @@
               <button class="btn-primary" type="submit" data-i18n="verifyContinue">Verify &amp; continue</button>
               <button class="btn-secondary" type="button" id="loginOtpResend" style="width:100%;margin-top:8px" data-i18n="resendSms">Resend SMS</button>
             </form>
-          </section>
+      </section>
         </div>
         <p class="db-status" id="dbStatus" data-i18n="checkingDb">Checking database…</p>
       </div>
@@ -191,7 +191,7 @@
           </div>
         </header>
         <div id="screen" class="screen"></div>
-      </section>
+        </section>
       <nav id="tabBar" class="tabbar" hidden></nav>
     </div>
 
@@ -202,6 +202,25 @@
       </div>
     </div>
 
+    <div id="notifyDock" class="notify-dock" hidden>
+      <div id="notifyPanel" class="notify-panel" hidden>
+        <div class="notify-panel-h">
+          <strong>Notifications</strong>
+          <span id="notifyCountLabel" class="muted"></span>
+        </div>
+        <div id="notifyList" class="notify-list"></div>
+        <div id="notifyActions" class="notify-actions" hidden>
+          <button type="button" class="btn-secondary" id="dockRemindPay">Payment reminders</button>
+          <button type="button" class="btn-secondary" id="dockRemindAmc">AMC reminders</button>
+        </div>
+      </div>
+      <button type="button" id="notifyBell" class="notify-bell" aria-label="Notifications" aria-expanded="false">
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+          <path fill="currentColor" d="M12 22a2.2 2.2 0 0 0 2.2-2.2H9.8A2.2 2.2 0 0 0 12 22Zm8-6.2V11a8 8 0 0 0-6.2-7.8V2.8a1.8 1.8 0 1 0-3.6 0v.4A8 8 0 0 0 4 11v4.8L2 18v1h20v-1l-2-2.2Z"/>
+        </svg>
+        <em id="notifyBadge" hidden>0</em>
+      </button>
+    </div>
     <div id="toast" class="toast" hidden></div>
     <div id="opsPopup" class="ops-popup" hidden>
       <div class="ops-popup-card">
@@ -217,16 +236,16 @@
     </div>
     <script>
       if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.register('./sw.js?v=53').catch(() => {});
+        navigator.serviceWorker.register('./sw.js?v=68').catch(() => {});
       }
     </script>
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
-    <script src="i18n.js?v=53"></script>
-    <script src="barcode.js?v=53"></script>
-    <script src="api.js?v=53"></script>
-    <script src="offline.js?v=53"></script>
-    <script src="field.js?v=53"></script>
-    <script src="extras.js?v=53"></script>
-    <script src="app.js?v=53"></script>
+    <script src="i18n.js?v=68"></script>
+    <script src="barcode.js?v=68"></script>
+    <script src="api.js?v=68"></script>
+    <script src="offline.js?v=68"></script>
+    <script src="field.js?v=68"></script>
+    <script src="extras.js?v=68"></script>
+    <script src="app.js?v=68"></script>
   </body>
 </html>

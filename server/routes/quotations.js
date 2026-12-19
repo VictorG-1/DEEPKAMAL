@@ -89,6 +89,120 @@ async function getItems(quotationId) {
     }));
 }
 
+function mapRevItem(i) {
+  return {
+    id: i.id,
+    materialId: i.material_id,
+    sku: i.sku,
+    category: i.category,
+    hsn: i.hsn,
+    description: i.description,
+    specs: i.specs,
+    unit: i.unit,
+    qty: i.qty,
+    rate: i.rate,
+    gstPct: i.gst_pct ?? 18,
+    discountPct: Number(i.discount_pct || 0),
+    taxAmount: i.tax_amount || 0,
+    amount: i.amount,
+    revisionNo: i.revision_no
+  };
+}
+
+let revisionTableReady = false;
+async function ensureRevisionTable() {
+  if (revisionTableReady) return;
+  try {
+    await db.exec(`
+      CREATE TABLE IF NOT EXISTS quotation_revision_items (
+        id BIGSERIAL PRIMARY KEY,
+        quotation_id BIGINT NOT NULL REFERENCES quotations(id) ON DELETE CASCADE,
+        revision_no INTEGER NOT NULL,
+        material_id BIGINT,
+        description TEXT,
+        unit TEXT,
+        qty DOUBLE PRECISION,
+        rate DOUBLE PRECISION,
+        amount DOUBLE PRECISION,
+        sort_order INTEGER,
+        sku TEXT,
+        category TEXT,
+        hsn TEXT,
+        gst_pct DOUBLE PRECISION,
+        tax_amount DOUBLE PRECISION,
+        specs TEXT,
+        discount_pct DOUBLE PRECISION DEFAULT 0,
+        note TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    await db.exec(
+      `CREATE INDEX IF NOT EXISTS idx_quote_rev_items ON quotation_revision_items (quotation_id, revision_no)`
+    );
+    revisionTableReady = true;
+  } catch (_) {
+    /* local role may lack CREATE; snapshot is best-effort */
+  }
+}
+
+async function snapshotQuoteRevision(quotationId, revisionNo, note) {
+  await ensureRevisionTable();
+  const exists = await db
+    .prepare(
+      `SELECT id FROM quotation_revision_items WHERE quotation_id = ? AND revision_no = ? LIMIT 1`
+    )
+    .get(quotationId, revisionNo);
+  if (exists) return;
+  const items = await getItems(quotationId);
+  const ins = db.prepare(`
+    INSERT INTO quotation_revision_items (
+      quotation_id, revision_no, material_id, description, unit, qty, rate, amount, sort_order,
+      sku, category, hsn, gst_pct, tax_amount, specs, discount_pct, note
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  let n = 0;
+  for (const line of items) {
+    await ins.run(
+      quotationId,
+      revisionNo,
+      line.materialId || null,
+      line.description,
+      line.unit,
+      line.qty,
+      line.rate,
+      line.amount,
+      n++,
+      line.sku || null,
+      line.category || null,
+      line.hsn || null,
+      line.gstPct,
+      line.taxAmount,
+      line.specs || null,
+      line.discountPct || 0,
+      note || null
+    );
+  }
+}
+
+async function listPreviousRevisionItems(quotationId, currentRevision) {
+  const row = await db
+    .prepare(
+      `SELECT MAX(revision_no) AS m FROM quotation_revision_items
+       WHERE quotation_id = ? AND revision_no < ?`
+    )
+    .get(quotationId, Number(currentRevision) || 1);
+  const prevNo = Number(row?.m);
+  if (!prevNo) return { revisionNo: null, items: [] };
+  const items = await db
+    .prepare(
+      `SELECT * FROM quotation_revision_items
+       WHERE quotation_id = ? AND revision_no = ?
+       ORDER BY sort_order, id`
+    )
+    .all(quotationId, prevNo);
+  return { revisionNo: prevNo, items: (items || []).map(mapRevItem) };
+}
+
 function moneyInr(n) {
   return '₹' + Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
 }
@@ -152,6 +266,14 @@ async function mapQuote(q, withItems = false) {
     base.totals = summarize(items, base);
     base.files = await listQuoteFiles(q.id);
     base.rooms = await listQuoteRooms(q.id);
+    try {
+      const prev = await listPreviousRevisionItems(q.id, base.revision);
+      base.previousRevision = prev.revisionNo;
+      base.previousItems = prev.items;
+    } catch (_) {
+      base.previousRevision = null;
+      base.previousItems = [];
+    }
   } else {
     base.fileCount = (
       await db.prepare(`SELECT COUNT(*) AS c FROM quotation_files WHERE quotation_id = ?`).get(q.id)
@@ -610,7 +732,19 @@ router.put('/:id', requireAuth, requireRole('admin', 'manager'), async (req, res
       gstMode
     });
 
+    const nextRev = (existing.revision || 1) + 1;
+    const revNote =
+      body.revisionNote != null ? String(body.revisionNote).trim().slice(0, 2000) : existing.revision_note;
+    const nextStatus = ['Draft', 'Sent', 'Approved', 'Rejected', 'Revision'].includes(body.status)
+      ? body.status
+      : 'Sent';
+
     await db.transaction(async () => {
+      try {
+        await snapshotQuoteRevision(existing.id, existing.revision || 1, revNote);
+      } catch (err) {
+        if (!String(err.message || '').includes('quotation_revision_items')) throw err;
+      }
       await db.prepare(`
         UPDATE quotations SET
           client_id = ?, site_id = ?, scope = ?, title = ?, amount = ?, first_payment = ?,
@@ -619,6 +753,7 @@ router.put('/:id', requireAuth, requireRole('admin', 'manager'), async (req, res
           notes = ?, exclusions = ?, discount_pct = ?, discount_amount = ?, subtotal = ?,
           tax_amount = ?, round_off = ?, gst_mode = ?, place_of_supply = ?, company_gstin = ?,
           client_gstin = ?, revision = ?, prepared_by_name = ?, pricing_mode = ?, drawing_notes = ?,
+          revision_note = ?, revision_by = ?,
           updated_at = datetime('now'),
           status = COALESCE(?, status)
         WHERE id = ?
@@ -649,7 +784,7 @@ router.put('/:id', requireAuth, requireRole('admin', 'manager'), async (req, res
         body.placeOfSupply || existing.place_of_supply,
         body.companyGstin || existing.company_gstin,
         body.clientGstin || existing.client_gstin,
-        (existing.revision || 1) + 1,
+        nextRev,
         body.preparedBy || existing.prepared_by_name,
         pricingMode,
         body.drawingNotes !== undefined
@@ -657,7 +792,9 @@ router.put('/:id', requireAuth, requireRole('admin', 'manager'), async (req, res
             ? String(body.drawingNotes).trim().slice(0, 2000)
             : null
           : existing.drawing_notes,
-        body.status && ['Draft', 'Sent', 'Approved', 'Rejected'].includes(body.status) ? body.status : null,
+        revNote || null,
+        req.user.name || null,
+        nextStatus,
         existing.id
       );
       await db.prepare('DELETE FROM quotation_items WHERE quotation_id = ?').run(existing.id);
@@ -691,7 +828,7 @@ router.put('/:id', requireAuth, requireRole('admin', 'manager'), async (req, res
       } else {
         await db.prepare(`DELETE FROM quotation_rooms WHERE quotation_id = ?`).run(existing.id);
       }
-    })();
+    });
 
     const quote = await db.prepare(`${select} WHERE q.id = ?`).get(existing.id);
     res.json({ quotation: await mapQuote(quote, true) });
@@ -715,17 +852,19 @@ router.patch('/:id', requireAuth, requireRole('admin', 'manager', 'customer'), a
       return res.status(400).json({ error: 'Valid status is required' });
     }
     if (req.user.role === 'customer' && !['Approved', 'Rejected', 'Revision'].includes(status)) {
-      return res.status(403).json({ error: 'Customers can approve, reject, or request revision' });
+      return res.status(403).json({ error: 'Customers can approve, reject, or send a revision note' });
+    }
+    if (status === 'Revision' && req.user.role !== 'customer') {
+      return res.status(403).json({
+        error: 'Only the customer sends a revision note. Owner or manager revises the BOQ.'
+      });
     }
 
     const note = revisionNote != null ? String(revisionNote).trim().slice(0, 2000) : null;
-    const nextRev =
-      status === 'Revision' ? Number(quote.revision || 1) + 1 : quote.revision;
     await db
       .prepare(
         `UPDATE quotations SET
            status = ?,
-           revision = COALESCE(?, revision),
            revision_note = COALESCE(?, revision_note),
            revision_by = COALESCE(?, revision_by),
            updated_at = datetime('now')
@@ -733,7 +872,6 @@ router.patch('/:id', requireAuth, requireRole('admin', 'manager', 'customer'), a
       )
       .run(
         status,
-        status === 'Revision' ? nextRev : null,
         status === 'Revision' ? note || 'Revision requested' : note,
         status === 'Revision' ? req.user.name : null,
         quote.id

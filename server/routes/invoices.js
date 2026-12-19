@@ -2,6 +2,7 @@ const express = require('express');
 const db = require('../db');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { queueNotification } = require('../lib/notify');
+const { fmtDate } = require('../lib/dates');
 
 const router = express.Router();
 
@@ -319,7 +320,7 @@ router.post('/from-quotation/:quoteId', requireAuth, requireRole('admin', 'manag
           channel: client.phone ? 'whatsapp' : 'email',
           recipient: client.phone || client.email,
           subject: `Invoice ${code}`,
-          body: `Tax invoice ${code} for ₹${Number(amount).toLocaleString('en-IN')} · due ${dueDate}`,
+          body: `Tax invoice ${code} for ₹${Number(amount).toLocaleString('en-IN')} · due ${fmtDate(dueDate)}`,
           entityType: 'invoice',
           entityId: id
         });

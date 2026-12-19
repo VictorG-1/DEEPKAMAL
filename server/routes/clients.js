@@ -2,15 +2,17 @@ const express = require('express');
 const db = require('../db');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { photosForClient, photoCountForClient, resolveSiteWorkId, insertPhoto, sanitizePhotoData } = require('../lib/work-photos');
+const { visitsGroupedByClient, summarizeVisits } = require('../lib/attendance-visits');
 
 const router = express.Router();
 
-async function mapClient(c) {
+async function mapClient(c, visitBundle = null) {
   const openTickets = (await db
     .prepare(`SELECT COUNT(*) AS c FROM tickets WHERE client_id = ? AND status NOT IN ('Resolved','Closed')`)
     .get(c.id)).c;
   const quoteCount = (await db.prepare(`SELECT COUNT(*) AS c FROM quotations WHERE client_id = ?`).get(c.id)).c;
   const sites = await db.prepare('SELECT * FROM sites WHERE client_id = ?').all(c.id);
+  const visitInfo = summarizeVisits(visitBundle);
   return {
     id: c.id,
     name: c.name,
@@ -28,6 +30,12 @@ async function mapClient(c) {
     amcExpires: c.amc_expires,
     referralCode: c.referral_code,
     billingMode: c.billing_mode || 'standard',
+    visitCount: visitInfo.visitCount,
+    peopleOnSite: visitInfo.peopleOnSite,
+    peopleTotals: visitInfo.peopleTotals,
+    totalHajiri: visitInfo.totalHajiri,
+    lastVisitDate: visitInfo.lastVisitDate,
+    visits: visitInfo.visits,
     sites: sites.map((s) => ({
       id: s.id,
       name: s.name,
@@ -48,7 +56,8 @@ router.get('/', requireAuth, async (req, res) => {
   } else {
     clients = await db.prepare('SELECT * FROM clients ORDER BY name').all();
   }
-  res.json({ clients: await Promise.all(clients.map(mapClient)) });
+  const grouped = await visitsGroupedByClient(clients);
+  res.json({ clients: await Promise.all(clients.map((c) => mapClient(c, grouped[c.id] || []))) });
 });
 
 function cell(row, aliases) {

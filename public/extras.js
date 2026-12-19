@@ -49,7 +49,7 @@ window.DKExtras = {
         (w) => `<article class="service-card">
           <h3>${esc(w.title)}</h3>
           <p>${esc(w.client)} · ${esc(w.location || '')}</p>
-          <p class="muted">Team ${esc(w.team || '—')} · Due ${esc(w.dueDate || '—')} · ${Number(w.photoCount) || 0} photo(s)</p>
+          <p class="muted">Team ${esc(w.team || '—')} · Due ${esc(fmtDate(w.dueDate))} · ${Number(w.photoCount) || 0} photo(s)</p>
           <div class="progress"><span style="width:${Number(w.progress) || 0}%"></span></div>
           <footer>
             <span>${Number(w.progress) || 0}%</span>
@@ -123,7 +123,7 @@ window.DKExtras = {
                 c.category,
                 c.priority,
                 !isCustomer ? c.clientName || c.customerName : null,
-                c.issueDate || (c.createdAt ? String(c.createdAt).slice(0, 10) : null),
+                c.issueDate ? fmtDate(c.issueDate) : c.createdAt ? fmtDate(c.createdAt) : null,
                 c.latitude != null && c.longitude != null
                   ? `${Number(c.latitude).toFixed(5)}, ${Number(c.longitude).toFixed(5)}`
                   : null
@@ -161,7 +161,7 @@ window.DKExtras = {
                 ${photo}
                 <div class="complaint-body">
                   <strong>${esc(c.code)} · ${esc(c.subject)}</strong>
-                  ${c.clientName ? `<small>Client: ${esc(c.clientName)}${c.issueDate ? ` · issue ${esc(c.issueDate)}` : ''}</small>` : c.issueDate ? `<small>Issue ${esc(c.issueDate)}</small>` : ''}
+                  ${c.clientName ? `<small>Client: ${esc(c.clientName)}${c.issueDate ? ` · issue ${esc(fmtDate(c.issueDate))}` : ''}</small>` : c.issueDate ? `<small>Issue ${esc(fmtDate(c.issueDate))}</small>` : ''}
                   <small>${esc(meta)}</small>
                   ${c.details ? `<small>${esc(c.details)}</small>` : ''}
                   ${loc}
@@ -190,8 +190,10 @@ window.DKExtras = {
     return `<div class="list panel">${rows
       .map(
         (q) => `<div class="row quote-row" data-open-quote="${q.id}">
-          <div><strong>${esc(q.code)}</strong><small>${esc(q.title || q.scope)} · Due ${esc(q.validUntil || '—')}${q.fileCount ? ` · ${q.fileCount} file(s)` : ''} · Rev ${q.revision || 1}</small></div>
-          <div><strong>${money(q.amount)}</strong> ${badge(q.status)}</div>
+          <div><strong>${esc(q.code)}</strong><small>${esc(q.title || q.scope)} · Due ${esc(fmtDate(q.validUntil))}${q.fileCount ? ` · ${q.fileCount} file(s)` : ''} · Rev ${q.revision || 1}</small></div>
+          <div><strong>${money(q.amount)}</strong> ${badge(q.status)}
+            ${q.status !== 'Approved' && q.status !== 'Rejected' ? `<button type="button" class="btn-secondary" data-quote-rev="${q.id}">Send revision note</button>` : ''}
+          </div>
         </div>`
       )
       .join('')}</div>`;
@@ -214,9 +216,9 @@ window.DKExtras = {
             (a) => `<tr class="${a.overdue ? 'danger-text' : ''}">
             <td><strong>${esc(a.name)}</strong><div class="muted">${esc(a.assetType)} · ${esc(a.serialNo || '')}</div></td>
             <td>${esc(a.client)} · ${esc(a.site || '')}</td>
-            <td>${esc(a.nextServiceDue || '—')}</td>
-            <td>${esc(a.nextRefillDue || '—')}</td>
-            <td>${esc(a.nextHydroDue || '—')}</td>
+            <td>${esc(fmtDate(a.nextServiceDue))}</td>
+            <td>${esc(fmtDate(a.nextRefillDue))}</td>
+            <td>${esc(fmtDate(a.nextHydroDue))}</td>
             <td>${badge(a.status)}</td>
             <td><button class="btn-secondary" type="button" data-asset-qr="${a.id}">Sticker</button></td></tr>`
           )
@@ -236,7 +238,7 @@ window.DKExtras = {
           (v) => `<tr>
           <td><strong>${esc(v.title)}</strong></td>
           <td>${esc(v.client)}</td>
-          <td>${esc(v.dueDate)}</td>
+          <td>${esc(fmtDate(v.dueDate))}</td>
           <td>${badge(v.status)}${v.ticketCode ? ` <small>${esc(v.ticketCode)}</small>` : ''}</td>
           <td>${v.status === 'Scheduled' ? `<button class="btn-primary" type="button" data-amc-ticket="${v.id}">Create ticket</button>` : ''}</td>
         </tr>`
@@ -263,7 +265,7 @@ window.DKExtras = {
             (i) => `<tr>
             <td><strong>${esc(i.code)}</strong><div class="muted">${badge(i.status)}${i.invoiceKind === 'ra' ? ` · ${badge(i.milestoneLabel || 'RA')}` : ''}${i.quotationCode ? ` · from ${esc(i.quotationCode)}` : ''}</div></td>
             <td>${esc(i.client)}</td>
-            <td>${esc(i.dueDate || '—')}</td>
+            <td>${esc(fmtDate(i.dueDate))}</td>
             <td>${money(i.amount)}</td>
             <td>${money(i.amountPaid)}</td>
             <td><strong>${money(i.balance)}</strong></td>
@@ -620,9 +622,9 @@ window.DKExtras = {
         <label>Name<input name="name" required placeholder="ABC 6kg — Lobby" /></label>
         <label>Serial<input name="serialNo" /></label>
         <label>Location note<input name="locationNote" /></label>
-        <label>Next service<input name="nextServiceDue" type="date" /></label>
-        <label>Next refill<input name="nextRefillDue" type="date" /></label>
-        <label>Next hydro<input name="nextHydroDue" type="date" /></label>
+        <label>Next service<input name="nextServiceDue" class="dmy-in" type="text" inputmode="numeric" placeholder="DD-MM-YY" maxlength="10" autocomplete="off" /></label>
+        <label>Next refill<input name="nextRefillDue" class="dmy-in" type="text" inputmode="numeric" placeholder="DD-MM-YY" maxlength="10" autocomplete="off" /></label>
+        <label>Next hydro<input name="nextHydroDue" class="dmy-in" type="text" inputmode="numeric" placeholder="DD-MM-YY" maxlength="10" autocomplete="off" /></label>
         <button class="btn-primary" type="submit" style="width:100%">Save asset</button>
       </form>`);
     document.getElementById('assetForm').onsubmit = async (e) => {
@@ -637,9 +639,9 @@ window.DKExtras = {
         name: fd.get('name'),
         serialNo: fd.get('serialNo'),
         locationNote: fd.get('locationNote'),
-        nextServiceDue: fd.get('nextServiceDue') || null,
-        nextRefillDue: fd.get('nextRefillDue') || null,
-        nextHydroDue: fd.get('nextHydroDue') || null
+        nextServiceDue: parseDmyToIso(fd.get('nextServiceDue')) || null,
+        nextRefillDue: parseDmyToIso(fd.get('nextRefillDue')) || null,
+        nextHydroDue: parseDmyToIso(fd.get('nextHydroDue')) || null
       });
       closeSheet();
       toast('Asset saved');
@@ -1003,7 +1005,7 @@ window.DKExtras = {
           </select>
         </label>
         <label>Team<input name="team" value="Field" /></label>
-        <label>Due date<input name="dueDate" type="date" /></label>
+        <label>Due date<input name="dueDate" class="dmy-in" type="text" inputmode="numeric" placeholder="DD-MM-YY" maxlength="10" autocomplete="off" /></label>
         <button class="btn-primary" type="submit" style="width:100%">Create</button>
       </form>`);
     document.getElementById('workForm').onsubmit = async (e) => {
@@ -1013,7 +1015,7 @@ window.DKExtras = {
         title: fd.get('title'),
         clientId: Number(fd.get('clientId')),
         team: fd.get('team'),
-        dueDate: fd.get('dueDate')
+        dueDate: parseDmyToIso(fd.get('dueDate')) || fd.get('dueDate')
       });
       closeSheet();
       toast('Site work created');

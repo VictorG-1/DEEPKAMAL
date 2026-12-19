@@ -1,5 +1,6 @@
 const db = require('../db');
 const { loadEnv } = require('./supabase');
+const { fmtDate } = require('./dates');
 
 async function queueNotification({ channel, recipient, subject, body, link, entityType, entityId, ...opts }) {
   const result = await db
@@ -61,7 +62,7 @@ async function queueNotification({ channel, recipient, subject, body, link, enti
 async function notifyQuoteSent(quote, client) {
   const phone = quote.contact_phone || client?.phone;
   const email = quote.contact_email || client?.email;
-  const body = `Quotation ${quote.code} for ${quote.title || quote.scope} · ₹${Number(quote.amount).toLocaleString('en-IN')} · valid till ${quote.valid_until || '—'}`;
+  const body = `Quotation ${quote.code} for ${quote.title || quote.scope} · ₹${Number(quote.amount).toLocaleString('en-IN')} · valid till ${fmtDate(quote.valid_until)}`;
   const out = [];
   if (phone) out.push(await queueNotification({ channel: 'whatsapp', recipient: phone, subject: `Quote ${quote.code}`, body, entityType: 'quotation', entityId: quote.id }));
   if (email) out.push(await queueNotification({ channel: 'email', recipient: email, subject: `DeepKamal quotation ${quote.code}`, body, entityType: 'quotation', entityId: quote.id }));
@@ -100,7 +101,7 @@ async function notifyAssignment(ticket, partner) {
 async function notifyPaymentReminder(invoice, client) {
   const balance = Math.max(0, Number(invoice.amount) - Number(invoice.amount_paid || 0));
   if (!(balance > 0)) return [];
-  const body = `Reminder: invoice ${invoice.code} balance ₹${balance.toLocaleString('en-IN')} due ${invoice.due_date || 'soon'}.`;
+  const body = `Reminder: invoice ${invoice.code} balance ₹${balance.toLocaleString('en-IN')} due ${fmtDate(invoice.due_date) === '—' ? 'soon' : fmtDate(invoice.due_date)}.`;
   const out = [];
   if (client?.phone) {
     out.push(
@@ -142,7 +143,7 @@ async function notifyPaymentReminder(invoice, client) {
 }
 
 async function notifyAmcReminder(client, dueDate) {
-  const body = `AMC reminder for ${client.name}: preventive visit around ${dueDate}. Reply to schedule.`;
+  const body = `AMC reminder for ${client.name}: preventive visit around ${fmtDate(dueDate)}. Reply to schedule.`;
   const out = [];
   if (client.phone) {
     out.push(

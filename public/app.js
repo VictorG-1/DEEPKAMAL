@@ -11,6 +11,67 @@ function fmtHajiri(n) {
   return String(x);
 }
 
+function paidKindLabel(x) {
+  if (x.kind === 'payment') return x.details ? ` · ${x.details}` : ' · payment';
+  if (x.kind === 'claim') return ' · claim';
+  if (x.kind === 'advance') return ' · advance';
+  return '';
+}
+
+function paidTipHtml(a) {
+  const items = (a.paidBreakdown || a.advanceBreakdown || []).filter((x) => Number(x.amount) > 0);
+  if (!items.length) {
+    if (!a.paidAll) return '';
+    return `<div class="att-tip-box">Paid all dates: ${money(a.paidAll)}</div>`;
+  }
+  const lines = items
+    .slice(-12)
+    .map(
+      (x) =>
+        `<div><strong>${esc(fmtDate(x.date))}</strong> · ${money(x.amount)}${esc(paidKindLabel(x))}</div>`
+    )
+    .join('');
+  return `<div class="att-tip-box"><div class="muted">Paid (all dates)</div>${lines}<div>Total ${money(a.paidAll || a.advances)}</div></div>`;
+}
+
+function paymentLinesHtml(a) {
+  const items = (a.payments || (a.paidBreakdown || []).filter((x) => x.kind === 'payment')).filter(
+    (x) => Number(x.amount) > 0
+  );
+  if (!items.length) return '';
+  return items
+    .map(
+      (x) =>
+        `<div class="att-pay-line">${esc(fmtDate(x.date))} · ${money(x.amount)}${x.details ? ` · ${esc(x.details)}` : ''}</div>`
+    )
+    .join('');
+}
+
+function settlementHtml(a) {
+  const due = a.due != null ? a.due : a.netPay;
+  return `<div class="att-final">
+    ${Number(a.carryForward) ? `<div class="muted">+ carry ${money(a.carryForward)}</div>` : ''}
+    ${paymentLinesHtml(a)}
+    <strong>Due ${money(due)}</strong>
+  </div>`;
+}
+
+function advanceTipHtml(a) {
+  const items = (a.advanceBreakdown || []).filter((x) => Number(x.amount) > 0);
+  if (!items.length) {
+    if (!a.advances) return '';
+    return `<div class="att-tip-box">Advance this month: ${money(a.advances)}</div>`;
+  }
+  const lines = items
+    .map(
+      (x) =>
+        `<div><strong>${esc(fmtDate(x.date))}</strong> · ${money(x.amount)}${x.siteLabel ? ` · ${esc(x.siteLabel)}` : ''}</div>`
+    )
+    .join('');
+  const title = items.map((x) => `${fmtDate(x.date)}: ₹${x.amount}${x.siteLabel ? ' · ' + x.siteLabel : ''}`).join('\n');
+  return `<div class="att-tip-box" title="${esc(title)}"><div class="muted">Advance dates</div>${lines}<div>Total ${money(a.advances)}</div></div>`;
+}
+
 function localYmd(d = new Date()) {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
@@ -95,6 +156,8 @@ const state = {
   works: [],
   approvals: [],
   dashboard: null,
+  notifications: [],
+  notifyOpen: false,
   payrollTotal: 0,
   dbInfo: null,
   dispatch: null,
@@ -118,6 +181,7 @@ const state = {
   accountNotes: [],
   quoteMeta: defaultQuoteMeta(),
   quoteViewId: null,
+  quoteEditId: null,
   quoteDetail: null,
   inventory: [],
   movements: [],
@@ -168,12 +232,12 @@ function defaultQuoteMeta() {
 const NAV = {
   admin: [
     ['home', 'Overview'],
-    ['dispatch', 'Dispatch'],
-    ['tickets', 'Tickets'],
     ['attendance', 'Attendance'],
+    ['quotations', 'Quotations'],
     ['complaints', 'Complaints'],
     ['invoices', 'Invoices'],
-    ['quotations', 'Quotations'],
+    ['dispatch', 'Dispatch'],
+    ['tickets', 'Tickets'],
     ['assets', 'Assets'],
     ['amc', 'AMC'],
     ['inventory', 'Inventory'],
@@ -185,7 +249,6 @@ const NAV = {
     ['services', 'Services'],
     ['orders', 'Bookings'],
     ['approvals', 'Approvals'],
-    ['notifications', 'Alerts'],
     ['banks', 'Banks'],
     ['feedback', 'Feedback'],
     ['charts', 'Charts'],
@@ -194,12 +257,12 @@ const NAV = {
   ],
   manager: [
     ['home', 'Overview'],
-    ['dispatch', 'Dispatch'],
-    ['tickets', 'Tickets'],
     ['attendance', 'Attendance'],
+    ['quotations', 'Quotations'],
     ['complaints', 'Complaints'],
     ['invoices', 'Invoices'],
-    ['quotations', 'Quotations'],
+    ['dispatch', 'Dispatch'],
+    ['tickets', 'Tickets'],
     ['assets', 'Assets'],
     ['amc', 'AMC'],
     ['inventory', 'Inventory'],
@@ -208,7 +271,6 @@ const NAV = {
     ['works', 'Site works'],
     ['people', 'Team'],
     ['orders', 'Bookings'],
-    ['notifications', 'Alerts'],
     ['charts', 'Charts'],
     ['account', 'Account']
   ],
@@ -236,6 +298,100 @@ function toast(msg) {
   el.hidden = false;
   clearTimeout(toast._t);
   toast._t = setTimeout(() => (el.hidden = true), 2600);
+}
+
+function notifyRows() {
+  return Array.isArray(state.notifications) ? state.notifications : [];
+}
+
+function paintNotifyDock() {
+  const dock = document.getElementById('notifyDock');
+  const panel = document.getElementById('notifyPanel');
+  const list = document.getElementById('notifyList');
+  const badgeEl = document.getElementById('notifyBadge');
+  const bell = document.getElementById('notifyBell');
+  const countLabel = document.getElementById('notifyCountLabel');
+  const actions = document.getElementById('notifyActions');
+  if (!dock || !panel || !list) return;
+  dock.hidden = false;
+  const rows = notifyRows();
+  const n = rows.length;
+  if (badgeEl) {
+    badgeEl.hidden = n < 1;
+    badgeEl.textContent = n > 99 ? '99+' : String(n);
+  }
+  if (countLabel) countLabel.textContent = n ? `${n}` : '';
+  if (actions) actions.hidden = !['admin', 'manager'].includes(API.user?.role);
+  list.innerHTML = n
+    ? rows
+        .map(
+          (x) => `<article class="notify-item"${x.link ? ` data-notify-link="${esc(x.link)}"` : ''}>
+            <div><strong>${esc(x.subject || x.channel || 'Alert')}</strong>
+            <small>${esc(x.body || '')}</small>
+            <small class="muted">${esc(x.channel || '')}${x.recipient ? ` · ${esc(x.recipient)}` : ''}${x.createdAt ? ` · ${esc(fmtDateTime(x.createdAt))}` : ''}</small></div>
+            ${x.status ? badge(x.status) : ''}
+          </article>`
+        )
+        .join('')
+    : '<p class="muted" style="margin:0;padding:12px">No notifications yet</p>';
+  const open = Boolean(state.notifyOpen);
+  panel.hidden = !open;
+  dock.classList.toggle('open', open);
+  if (bell) bell.setAttribute('aria-expanded', open ? 'true' : 'false');
+  list.querySelectorAll('[data-notify-link]').forEach((el) => {
+    el.onclick = () => {
+      const href = el.dataset.notifyLink;
+      if (href) window.open(href, '_blank', 'noopener');
+    };
+  });
+}
+
+function setNotifyOpen(open) {
+  state.notifyOpen = Boolean(open);
+  paintNotifyDock();
+}
+
+function toggleNotifyDock() {
+  setNotifyOpen(!state.notifyOpen);
+  if (state.notifyOpen) refreshNotifyDock();
+}
+
+async function refreshNotifyDock() {
+  try {
+    const d = await API.get('/notifications');
+    state.notifications = d.notifications || [];
+  } catch (_) {
+    /* keep existing */
+  }
+  paintNotifyDock();
+}
+
+function bindNotifyDock() {
+  const bell = document.getElementById('notifyBell');
+  if (!bell || bell.dataset.bound === '1') return;
+  bell.dataset.bound = '1';
+  bell.onclick = (e) => {
+    e.stopPropagation();
+    toggleNotifyDock();
+  };
+  document.getElementById('dockRemindPay')?.addEventListener('click', async () => {
+    try {
+      const data = await API.post('/notifications/reminders/payments');
+      toast(`Queued ${data.notifications} payment reminder(s)`);
+      await refreshNotifyDock();
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+  document.getElementById('dockRemindAmc')?.addEventListener('click', async () => {
+    try {
+      const data = await API.post('/notifications/reminders/amc');
+      toast(`Queued ${data.notifications} AMC reminder(s)`);
+      await refreshNotifyDock();
+    } catch (err) {
+      toast(err.message);
+    }
+  });
 }
 
 function setBusy(on, label) {
@@ -286,7 +442,12 @@ async function ensureViewData(view) {
       tasks.push(API.get('/analytics/charts').then((d) => (state.charts = d)).catch(() => (state.charts = null)));
     }
     if (view === 'people' && (role === 'admin' || role === 'manager')) {
-      tasks.push(API.get('/people').then((d) => (state.people = d.people)).catch(() => {}));
+      const payMonth = state.payMonth || localYmd().slice(0, 7);
+      tasks.push(
+        API.get(`/people?month=${encodeURIComponent(payMonth)}`)
+          .then((d) => (state.people = d.people))
+          .catch(() => {})
+      );
     }
     if (view === 'quotations' || String(view).startsWith('quote')) {
       tasks.push(API.get('/quotations').then((d) => (state.quotations = d.quotations || [])).catch(() => {}));
@@ -462,9 +623,6 @@ function closeSheet() {
   updateBackButton();
 }
 document.getElementById('sheetClose').onclick = closeSheet;
-document.getElementById('sheet').addEventListener('click', (e) => {
-  if (e.target.id === 'sheet') closeSheet();
-});
 document.getElementById('opsPopupClose')?.addEventListener('click', dismissOpsPopup);
 document.getElementById('opsPopupDismiss')?.addEventListener('click', dismissOpsPopup);
 document.getElementById('opsPopupTickets')?.addEventListener('click', () => {
@@ -489,6 +647,11 @@ function showLoginOnly() {
   }
   document.body.classList.add('on-login');
   document.body.classList.remove('in-app');
+  const dock = document.getElementById('notifyDock');
+  if (dock) {
+    dock.hidden = true;
+    state.notifyOpen = false;
+  }
   if (typeof showAuthStep !== 'function') return;
   const portalRole = portalRoleFromLocation();
   if (portalRole) openSignIn(portalRole);
@@ -1286,6 +1449,11 @@ async function loadAll() {
     );
   }
 
+  first.push(
+    API.get('/notifications')
+      .then((d) => (state.notifications = d.notifications || []))
+      .catch(() => (state.notifications = []))
+  );
   await Promise.all(first);
 
   // Wave 2 — heavier lists after UI is usable
@@ -1631,7 +1799,7 @@ function renderOpsHome() {
         <div class="list">${amc
           .map(
             (c) =>
-              `<div class="row"><div><strong>${esc(c.name)}</strong><small>${esc(c.location || '')}</small></div><span>${esc(c.expires)} ${badge(c.status)}</span></div>`
+              `<div class="row"><div><strong>${esc(c.name)}</strong><small>${esc(c.location || '')}</small></div><span>${esc(fmtDate(c.expires))} ${badge(c.status)}</span></div>`
           )
           .join('')}</div></div>`
         : ''
@@ -1808,6 +1976,7 @@ function renderPeople() {
   document.getElementById('topCta').innerHTML = '';
   const isOps = API.user.role === 'admin' || API.user.role === 'manager';
   const isOwner = API.user.role === 'admin';
+  const payMonth = state.payMonth || localYmd().slice(0, 7);
   const rows = (state.people || []).filter((p) => p.role !== 'customer');
   const partners = rows.filter((p) => p.role === 'resource');
   const deptBlocks = TEAM_DEPTS.map((dept) => {
@@ -1816,7 +1985,7 @@ function renderPeople() {
       <div class="panel-h"><div><h2>${esc(dept)}</h2><p>${list.length} partner${list.length === 1 ? '' : 's'} · KYC &amp; salary</p></div></div>
       ${
         list.length
-          ? `<table><thead><tr><th>Name</th><th>Daily wage</th><th>TA / day</th><th>KYC</th><th>Actions</th></tr></thead><tbody>${list
+          ? `<table><thead><tr><th>Name</th><th>Daily wage (${esc(fmtMonth(payMonth))})</th><th>TA / day</th><th>KYC</th><th>Actions</th></tr></thead><tbody>${list
               .map(
                 (p) => `<tr>
             <td><strong>${esc(p.name)}</strong><div class="muted">${esc(p.phone || p.email || '')}</div></td>
@@ -1883,12 +2052,19 @@ function renderPeople() {
     </div>`
       : '';
   return `
+    ${
+      isOps
+        ? `<div class="panel"><div class="panel-h"><div><h2>Month wage rate</h2>
+        <p>Saving pay stores the daily wage for the selected month only. Earlier months keep their own rates; unpaid balance carries forward at those rates.</p></div>
+        <label>Apply save to <input type="month" id="payMonth" value="${esc(payMonth)}" /></label></div></div>`
+        : ''
+    }
     ${managerPanel}
     ${deptBlocks}
     ${
       ungrouped.length
         ? `<div class="panel table-wrap"><div class="panel-h"><div><h2>Unassigned department</h2><p>Set Electrician / Helper / Fire / Office Staff / Plumber</p></div></div>
-        <table><thead><tr><th>Name</th><th>Wage</th><th>TA</th><th>KYC</th><th></th></tr></thead><tbody>${ungrouped
+        <table><thead><tr><th>Name</th><th>Wage (${esc(fmtMonth(payMonth))})</th><th>TA</th><th>KYC</th><th></th></tr></thead><tbody>${ungrouped
           .map(
             (p) => `<tr>
           <td><strong>${esc(p.name)}</strong></td>
@@ -1911,7 +2087,7 @@ function renderPeople() {
         <div class="list">${staff.map((p) => `<div class="row"><div><strong>${esc(p.name)}</strong><small>${esc(p.role)} · ${esc(p.jobTitle || '')}</small></div>${badge(p.kyc?.status || '—')}</div>`).join('')}</div></div>`
         : ''
     }
-    <div class="panel"><p class="muted" style="margin:0">Daily wage × hajari units + travelling allowance once per present day (not per hajari). KYC uploads: Aadhaar, PAN, photo, bank.</p></div>`;
+    <div class="panel"><p class="muted" style="margin:0">Daily wage × hajari units + travelling allowance once per present day (not per hajari). Change wage for December without changing November. KYC uploads: Aadhaar, PAN, photo, bank.</p></div>`;
 }
 
 function renderCharts() {
@@ -1993,6 +2169,28 @@ function renderClients() {
           <p>⌖ ${esc(c.address || c.location || '—')}</p>
           <p class="muted">${esc(c.contactPerson || '—')} · ${esc(c.phone || '—')}</p>
           <p class="muted">GSTIN ${esc(c.gstin || '—')}</p>
+          <div class="client-att">
+            <p class="client-att-total"><span>Total attendance</span><strong>${esc(fmtHajiri(c.totalHajiri || 0))}</strong> hajiri</p>
+            ${
+              (c.peopleOnSite || []).length
+                ? `<p class="client-att-people">${c.visitCount || 0} visit${c.visitCount === 1 ? '' : 's'} · ${(c.peopleOnSite || []).length} people${c.lastVisitDate ? ` · last ${esc(fmtDate(c.lastVisitDate))}` : ''}</p>
+                <ul>${(c.peopleTotals || [])
+                  .map(
+                    (p) =>
+                      `<li><strong>${esc(p.name)}</strong> · ${esc(fmtHajiri(p.hajiri))} hajiri · ${p.visits} day${p.visits === 1 ? '' : 's'}</li>`
+                  )
+                  .join('')}</ul>
+                <ul class="client-att-days">${(c.visits || [])
+                  .slice(0, 5)
+                  .map(
+                    (v) =>
+                      `<li>${esc(fmtDate(v.date))} · ${esc(v.name)}${v.hajiri ? ` · ${esc(fmtHajiri(v.hajiri))}` : ''}${v.workDone ? ` · ${esc(v.workDone)}` : ''}</li>`
+                  )
+                  .join('')}</ul>
+                ${c.visitCount > 5 ? `<button type="button" class="linkish" data-client-att="${c.id}">+ ${c.visitCount - 5} more</button>` : ''}`
+                : `<p class="muted">No attendance marked for this client / site yet</p>`
+            }
+          </div>
           <footer>
             <span>${c.sitesCount || c.sites?.length || 0} sites · ${c.openTickets || 0} open · ${c.quoteCount || 0} quotes · ${c.photoCount || 0} photos</span>
             ${badge(c.amcStatus)}
@@ -2163,17 +2361,70 @@ function boqHitsHtml() {
     const idx = Math.max(0, Math.min(state.quoteHitIndex || 0, hits.length - 1));
     return `<div class="boq-search-hits">${hits
       .map(
-        (item, i) => `<button type="button" class="mat-item ${i === idx ? 'hit-on' : ''}" data-boq-add-mat="${item.id}">
-                  <div class="mat-item-main">${colorSwatch(item)}<div><strong>${esc(item.name)}</strong>
-                  <small>${esc(item.sku)} · ${esc(item.unit)}${item.colorName ? ' · ' + esc(item.colorName) : ''}</small></div></div>
-                  <span>${money(item.rate)}<small>/${esc(item.unit)}</small></span>
-                </button>`
+        (item, i) => `<div class="mat-item ${i === idx ? 'hit-on' : ''}">
+                  <button type="button" class="mat-item-add" data-boq-add-mat="${item.id}">
+                    <div class="mat-item-main">${colorSwatch(item)}<div><strong>${esc(item.name)}</strong>
+                    <small>${esc(item.sku)} · ${esc(item.unit)}${item.colorName ? ' · ' + esc(item.colorName) : ''}</small></div></div>
+                  </button>
+                  ${catalogRateCell(item)}
+                </div>`
       )
       .join('')}</div>
       <p class="muted" style="margin:6px 0 0">Enter adds highlighted item · Esc clears search</p>`;
   }
-  return `<p class="muted" style="margin:6px 0 8px">No catalog match for “${esc(q)}”.</p>
-    <button type="button" class="btn-primary" id="boqAddNewProduct">+ Add “${esc(q)}” as new product</button>`;
+  return `<p class="muted" style="margin:6px 0 8px">No product found for “${esc(q)}” — add name and rate.</p>
+    ${quickAddProductHtml(q)}`;
+}
+
+function quickAddProductHtml(name) {
+  return `<form class="quick-add-prod">
+    <input name="name" required placeholder="Product name" value="${esc(name || '')}" />
+    <input name="rate" type="number" min="0" step="0.01" inputmode="decimal" placeholder="Rate ₹" required />
+    <button class="btn-primary" type="submit">Add to list &amp; BOQ</button>
+  </form>`;
+}
+
+async function submitQuickAddProduct(form) {
+  const fd = new FormData(form);
+  const name = String(fd.get('name') || '').trim();
+  const rate = Number(fd.get('rate'));
+  if (!name) return toast('Enter product name');
+  if (!Number.isFinite(rate) || rate < 0) return toast('Enter rate');
+  try {
+    setBusy(true, 'Adding product…');
+    const data = await API.post('/materials', {
+      name,
+      rate,
+      category: 'CUSTOM',
+      unit: 'Nos',
+      gstPct: 18
+    });
+    if (data.material) {
+      state.materials = [data.material, ...state.materials.filter((m) => m.id !== data.material.id)];
+      const cats = state.materialCategories || [];
+      if (!cats.some((c) => c.name === (data.material.category || 'CUSTOM'))) {
+        state.materialCategories = [{ name: data.material.category || 'CUSTOM', count: 1 }, ...cats];
+      }
+      addMaterialToQuote(data.material);
+    }
+    toast(`${name} added to products & BOQ`);
+    render();
+    document.getElementById('boqLineSearch')?.focus();
+  } catch (err) {
+    toast(err.message || 'Could not add product');
+  } finally {
+    setBusy(false);
+  }
+}
+
+function catalogRateCell(item) {
+  const rate = Number(item.rate);
+  const val = Number.isFinite(rate) ? rate : 0;
+  return `<label class="mat-rate">
+    <span>₹</span>
+    <input type="number" min="0" step="0.01" inputmode="decimal" data-mat-rate="${item.id}" value="${val}" title="Edit rate" />
+    <small>/${esc(item.unit || '')}</small>
+  </label>`;
 }
 
 function addMaterialToQuote(mat) {
@@ -2234,11 +2485,17 @@ function applyClientToMeta(clientId) {
 function renderQuotations() {
   document.getElementById('eyebrow').textContent = 'Commercial';
   if (state.view === 'quote-new') {
-    document.getElementById('title').textContent = 'Detailed quotation';
+    if (API.user.role !== 'admin' && API.user.role !== 'manager') {
+      toast('Only owner or manager can edit the quotation BOQ');
+      state.view = 'quote-detail';
+      return renderQuoteDetail();
+    }
+    const revising = Boolean(state.quoteEditId);
+    document.getElementById('title').textContent = revising ? 'Revise quotation · BOQ' : 'Detailed quotation';
     document.getElementById('topCta').innerHTML = `
       <button class="btn-secondary" type="button" id="cancelQuote">Back</button>
-      <button class="btn-secondary" type="button" id="saveQuoteDraft">Save draft</button>
-      <button class="btn-primary" type="button" id="saveQuote">Save & send</button>`;
+      <button class="btn-secondary" type="button" id="saveQuoteDraft">${revising ? 'Save revised draft' : 'Save draft'}</button>
+      <button class="btn-primary" type="button" id="saveQuote">${revising ? 'Save revision & send' : 'Save & send'}</button>`;
     return renderQuoteBuilder();
   }
   if (state.view === 'quote-detail') {
@@ -2297,7 +2554,7 @@ function renderQuotations() {
           ${filteredQuotes
             .map(
               (q) => `<tr class="quote-row" data-open-quote="${q.id}">
-              <td><strong>${esc(q.code)}</strong><div class="muted">${esc(q.validUntil || '')}</div></td>
+              <td><strong>${esc(q.code)}</strong><div class="muted">${esc(fmtDate(q.validUntil, { empty: '' }))}</div></td>
               <td><strong>${esc(q.clientName || q.client)}</strong><div class="muted">${esc(q.title || q.scope)}</div></td>
               <td>${badge(pricingModeLabel(q.pricingMode))}</td>
               <td>R${q.revision || 1}</td>
@@ -2306,7 +2563,7 @@ function renderQuotations() {
               <td class="job-actions" onclick="event.stopPropagation()">
                 ${q.status !== 'Approved' ? `<button type="button" class="btn-primary" data-quote-act="Approved" data-qid="${q.id}">Approve</button>` : ''}
                 ${q.status !== 'Rejected' ? `<button type="button" class="btn-secondary" data-quote-act="Rejected" data-qid="${q.id}">Not approve</button>` : ''}
-                <button type="button" class="btn-secondary" data-quote-rev="${q.id}">Revision</button>
+                ${isOps ? `<button type="button" class="btn-secondary" data-quote-rev="${q.id}">Revise BOQ</button>` : ''}
                 <button type="button" class="btn-secondary" data-quote-share="${q.id}">Share</button>
               </td>
             </tr>`
@@ -2354,6 +2611,16 @@ function renderQuoteBuilder() {
   const lines = state.quoteLines;
   const rooms = state.quoteRooms || [];
   const calc = quoteMath();
+  const revising = Boolean(state.quoteEditId);
+  const revBanner = revising
+    ? `<div class="panel" style="margin-bottom:12px"><div class="panel-h"><div>
+        <h2>Revision ${Number(m.currentRevision || 1)} → ${Number(m.currentRevision || 1) + 1}</h2>
+        <p>${esc(m.quoteCode || '')} · Owner/manager edits BOQ from the customer note. Change lines, qty, rate, GST.</p></div></div>
+        <label class="full">What changed in this revision
+          <textarea id="qm-revisionNote" rows="2" placeholder="e.g. Reduced lighting qty, added extra MCB, GST 18%">${esc(m.revisionNote || '')}</textarea>
+        </label>
+      </div>`
+    : '';
   const mode = m.pricingMode || 'with_material';
   const modeHint =
     mode === 'point_wise'
@@ -2479,7 +2746,7 @@ function renderQuoteBuilder() {
   const catalogPanel =
     mode !== 'point_wise'
       ? `<aside class="panel quote-catalog">
-        <div class="panel-h"><div><h2>Products</h2><p>${catItems.length} items · tap to add to BOQ</p></div></div>
+        <div class="panel-h"><div><h2>Products</h2><p>${catItems.length} items · tap name to add · edit ₹0 (or any rate) then add</p></div></div>
         <input class="search" id="quoteCatSearch" type="search" autocomplete="off" placeholder="Search product / SKU…" value="${esc(state.quoteCatQuery || '')}" />
         <div class="chips" style="margin-top:8px">
           <button type="button" class="chip ${catActive === 'all' ? 'active' : ''}" data-qcat="all">All</button>
@@ -2495,19 +2762,25 @@ function renderQuoteBuilder() {
             ? catItems
                 .slice(0, 200)
                 .map(
-                  (item) => `<button type="button" class="mat-item" data-boq-add-mat="${item.id}">
-              <div class="mat-item-main">${colorSwatch(item)}<div><strong>${esc(item.name)}</strong>
-              <small>${esc(item.sku)}${item.colorName ? ' · ' + esc(item.colorName) : ''}</small></div></div>
-              <span>${money(item.rate)}<small>/${esc(item.unit)}</small></span>
-            </button>`
+                  (item) => `<div class="mat-item">
+              <button type="button" class="mat-item-add" data-boq-add-mat="${item.id}">
+                <div class="mat-item-main">${colorSwatch(item)}<div><strong>${esc(item.name)}</strong>
+                <small>${esc(item.sku)}${item.colorName ? ' · ' + esc(item.colorName) : ''}</small></div></div>
+              </button>
+              ${catalogRateCell(item)}
+            </div>`
                 )
                 .join('')
-            : '<p class="muted">No products match.</p>'
+            : `<div class="quick-add-wrap">
+              <p class="muted">No product found${catQ ? ` for “${esc(state.quoteCatQuery)}”` : ''} — add name and rate to the product list and this BOQ.</p>
+              ${quickAddProductHtml(state.quoteCatQuery || '')}
+            </div>`
         }</div>
       </aside>`
       : '';
 
   return `
+    ${revBanner}
     <div class="quote-layout detailed ${mode === 'point_wise' ? 'single' : 'with-catalog'}">
       ${catalogPanel}
       <section class="panel quote-cart">
@@ -2562,8 +2835,8 @@ function renderQuoteBuilder() {
           <label class="full">AutoCAD / drawing notes
             <textarea id="qm-drawingNotes" rows="2" placeholder="Drawing ref, sheet, floor, what to cost from DWG… Upload DWG/DXF/PDF after save.">${esc(m.drawingNotes || '')}</textarea>
           </label>
-          <label>Quote date<input id="qm-quoteDate" type="date" value="${esc(m.quoteDate)}" /></label>
-          <label>Valid until<input id="qm-validUntil" type="date" value="${esc(m.validUntil)}" /></label>
+          <label>Quote date<input id="qm-quoteDate" class="dmy-in" type="text" inputmode="numeric" placeholder="DD-MM-YY" maxlength="10" autocomplete="off" value="${esc(fmtDate(m.quoteDate, { empty: '' }))}" /></label>
+          <label>Valid until<input id="qm-validUntil" class="dmy-in" type="text" inputmode="numeric" placeholder="DD-MM-YY" maxlength="10" autocomplete="off" value="${esc(fmtDate(m.validUntil, { empty: '' }))}" /></label>
           <label>Place of supply<input id="qm-placeOfSupply" value="${esc(m.placeOfSupply)}" /></label>
           <label>GST mode
             <select id="qm-gstMode">
@@ -2620,6 +2893,67 @@ function pricingModeLabel(mode) {
   return 'With material';
 }
 
+function boqLineKey(i) {
+  return String(i.sku || i.materialId || i.description || '')
+    .trim()
+    .toLowerCase();
+}
+
+function boqRevisionDiffHtml(q) {
+  const prev = q.previousItems || [];
+  const curr = q.items || [];
+  if (!prev.length) return '';
+  const prevMap = new Map();
+  prev.forEach((i) => prevMap.set(boqLineKey(i), i));
+  const currMap = new Map();
+  curr.forEach((i) => currMap.set(boqLineKey(i), i));
+  const keys = [...new Set([...prevMap.keys(), ...currMap.keys()])];
+  const rows = keys
+    .map((k) => {
+      const a = prevMap.get(k);
+      const b = currMap.get(k);
+      let cls = '';
+      let change = 'Same';
+      if (a && !b) {
+        cls = 'boq-diff-removed';
+        change = 'Removed';
+      } else if (!a && b) {
+        cls = 'boq-diff-added';
+        change = 'Added';
+      } else if (
+        Number(a.qty) !== Number(b.qty) ||
+        Number(a.rate) !== Number(b.rate) ||
+        Number(a.gstPct) !== Number(b.gstPct) ||
+        String(a.description) !== String(b.description)
+      ) {
+        cls = 'boq-diff-changed';
+        change = 'Changed';
+      }
+      if (change === 'Same') return '';
+      const label = (b || a).description;
+      return `<tr class="${cls}">
+        <td>${esc(change)}</td>
+        <td>${esc(label)}</td>
+        <td>${a ? `${a.qty} × ${money(a.rate)}` : '—'}</td>
+        <td>${b ? `${b.qty} × ${money(b.rate)}` : '—'}</td>
+        <td>${money((b || a).amount)}</td>
+      </tr>`;
+    })
+    .filter(Boolean)
+    .join('');
+  if (!rows) {
+    return `<div class="panel" style="margin:14px 0"><p class="muted">BOQ unchanged vs Rev ${q.previousRevision}.</p></div>`;
+  }
+  return `<div class="panel table-wrap" style="margin:14px 0">
+    <div class="panel-h"><div><h2>BOQ changes vs Rev ${esc(String(q.previousRevision))}</h2>
+      <p>Added / removed / qty or rate changes in this revision</p></div></div>
+    <table class="boq">
+      <thead><tr><th>Change</th><th>Line</th><th>Previous</th><th>Current</th><th>Amount</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+  </div>`;
+}
+
 function renderQuoteDetail() {
   const q = state.quoteDetail || state.quotations.find((x) => x.id === state.quoteViewId);
   if (!q) return `<div class="panel empty"><h3>Quotation not found</h3></div>`;
@@ -2635,12 +2969,17 @@ function renderQuoteDetail() {
           <p class="eyebrow">DeepKamal · ${esc(pricingModeLabel(mode))} quotation</p>
           <h2>${esc(q.title || q.scope)}</h2>
           <p class="muted">${esc(q.code)} · Revision ${q.revision || 1} · ${badge(q.status)} · ${badge(pricingModeLabel(mode))}</p>
-          ${q.revisionNote ? `<p class="muted">Revision (${esc(q.revisionBy || '—')}): ${esc(q.revisionNote)}</p>` : ''}
+          ${
+            q.revisionNote
+              ? `<p class="muted"><strong>Customer revision note</strong> (${esc(q.revisionBy || 'customer')}): ${esc(q.revisionNote)}</p>`
+              : ''
+          }
+          ${q.previousRevision ? `<p class="muted">Comparing current Rev ${q.revision || 1} with previous Rev ${q.previousRevision}</p>` : ''}
           ${q.drawingNotes ? `<p class="muted">Drawing: ${esc(q.drawingNotes)}</p>` : ''}
         </div>
         <div class="quote-doc-meta">
-          <div><span>Date</span><strong>${esc(q.quoteDate || '—')}</strong></div>
-          <div><span>Valid until</span><strong>${esc(q.validUntil || '—')}</strong></div>
+          <div><span>Date</span><strong>${esc(fmtDate(q.quoteDate))}</strong></div>
+          <div><span>Valid until</span><strong>${esc(fmtDate(q.validUntil))}</strong></div>
           <div><span>Prepared by</span><strong>${esc(q.preparedBy || '—')}</strong></div>
         </div>
       </header>
@@ -2718,6 +3057,7 @@ function renderQuoteDetail() {
           </tbody>
         </table>
       </div>
+      ${boqRevisionDiffHtml(q)}
       <div class="quote-bottom">
         <div class="terms-grid">
           <div><h3>Payment terms</h3><p>${esc(q.paymentTerms || '—')}</p></div>
@@ -2742,9 +3082,15 @@ function renderQuoteDetail() {
     <div class="job-actions" style="margin-top:14px">
       ${q.status !== 'Approved' ? `<button class="btn-primary" type="button" data-quote-status="Approved">Approve${API.user.role === 'customer' ? '' : ' + create job'}</button>` : ''}
       ${q.status !== 'Rejected' ? `<button class="btn-secondary" type="button" data-quote-status="Rejected">Not approve</button>` : ''}
-      <button class="btn-secondary" type="button" id="requestQuoteRevision">Request revision</button>
-      ${q.status === 'Revision' ? `<button class="btn-secondary" type="button" data-quote-status="Sent">Mark revised &amp; sent</button>` : ''}
-      ${q.status === 'Draft' ? `<button class="btn-secondary" type="button" data-quote-status="Sent">Mark sent</button>` : ''}
+      ${
+        API.user.role === 'customer'
+          ? `<button class="btn-secondary" type="button" id="requestQuoteRevision">Send revision note</button>`
+          : API.user.role === 'admin' || API.user.role === 'manager'
+            ? `<button class="btn-primary" type="button" id="reviseQuoteBoq">Revise BOQ lines</button>`
+            : ''
+      }
+      ${q.status === 'Revision' && (API.user.role === 'admin' || API.user.role === 'manager') ? `<button class="btn-secondary" type="button" data-quote-status="Sent">Mark revised &amp; sent</button>` : ''}
+      ${q.status === 'Draft' && (API.user.role === 'admin' || API.user.role === 'manager') ? `<button class="btn-secondary" type="button" data-quote-status="Sent">Mark sent</button>` : ''}
       ${API.user.role === 'admin' || API.user.role === 'manager' ? `<button class="btn-secondary" type="button" id="uploadQuoteFileBtn3">Upload revised file</button>` : ''}
       <button class="btn-primary" type="button" id="printGstQuote2">Share WhatsApp / PDF</button>
     </div>
@@ -2776,7 +3122,7 @@ function renderQuoteFilesPanel(q) {
                   <div>
                     <strong>${esc(kindLabel(f.kind))} · ${esc(f.fileName)}</strong>
                     <small>Rev ${f.revisionNo || 1}${f.uploaderName ? ` · ${esc(f.uploaderName)}` : ''}${
-                      f.createdAt ? ` · ${esc(String(f.createdAt).slice(0, 16).replace('T', ' '))}` : ''
+                      f.createdAt ? ` · ${esc(fmtDateTime(f.createdAt))}` : ''
                     }${f.notes ? ` · ${esc(f.notes)}` : ''}</small>
                   </div>
                   <div class="row-actions">
@@ -2876,8 +3222,8 @@ function openQuoteUploadSheet() {
     const file = fd.get('file');
     if (!file || !file.size) {
       if (errEl) errEl.textContent = 'Choose a file';
-      return;
-    }
+    return;
+  }
     if (file.size > 3.5 * 1024 * 1024) {
       if (errEl) errEl.textContent = 'Keep file under 3.5 MB';
       return;
@@ -2936,20 +3282,13 @@ function renderAttendance() {
   document.getElementById('title').textContent = 'Hajari register';
   const isOwner = API.user.role === 'admin';
   const canViewAtt = isOwner || API.user.role === 'manager';
-  document.getElementById('topCta').innerHTML = isOwner
-    ? `<button class="btn-secondary" type="button" id="markAllAbsent">Mark all absent</button>
-       <button class="btn-secondary" type="button" id="markAllHalf">Mark all half-day</button>
-       <button class="btn-primary" type="button" id="markAllPresent">Mark all present</button>`
-    : canViewAtt
-      ? `<span class="muted">View only — owner marks attendance</span>`
-      : '';
-
   if (API.user.role === 'resource') {
     state.view = 'home';
     return renderPartnerHome();
   }
 
   if (!state.attendance.length) {
+    document.getElementById('topCta').innerHTML = '';
     return `<div class="panel empty"><h3>No field team found</h3><p>Add partners in Team, then mark attendance here.</p></div>`;
   }
 
@@ -2958,18 +3297,37 @@ function renderAttendance() {
   const visible = state.attendance.filter((a) => !a.hiddenInAttendance);
   const hidden = state.attendance.filter((a) => a.hiddenInAttendance);
   const presentToday = visible.filter((a) => a.today === 'Present' || a.today === 'Half day').length;
+  const monthHajiri = visible.reduce((s, a) => s + (Number(a.days) || 0), 0);
   const cols = (state.attendanceDateColumns || []).slice(0, 31);
+  document.getElementById('topCta').innerHTML = isOwner
+    ? `${
+        hidden.length
+          ? `<label class="unhide-dd">Unhide
+          <select id="unhidePartner">
+            <option value="">Choose who…</option>
+            ${hidden.map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}
+          </select>
+        </label>`
+          : ''
+      }
+       <button class="btn-secondary" type="button" id="markAllAbsent">Mark all absent</button>
+       <button class="btn-secondary" type="button" id="markAllHalf">Mark all half-day</button>
+       <button class="btn-primary" type="button" id="markAllPresent">Mark all present</button>`
+    : canViewAtt
+      ? `<span class="muted">View only — owner marks attendance</span>`
+      : '';
   return `
     <div class="metrics">
       <article class="metric"><span>Present on date</span><strong>${presentToday}/${visible.length}</strong></article>
-      <article class="metric"><span>Month payroll</span><strong>${money(state.payrollTotal || 0)}</strong></article>
-      <article class="metric"><span>Hidden partners</span><strong>${hidden.length}</strong></article>
+      <article class="metric"><span>Total attendance (month)</span><strong>${esc(fmtHajiri(monthHajiri))}</strong></article>
+      <article class="metric"><span>Month payroll (net)</span><strong>${money(state.payrollTotal || 0)}</strong></article>
+      ${hidden.length ? `<article class="metric"><span>Hidden</span><strong>${hidden.length}</strong></article>` : ''}
     </div>
     <div class="panel">
       <div class="panel-h"><div><h2>Calendar</h2><p>Pick any day — including previous months — then mark P/H/A on that date</p></div></div>
       ${attendanceCalendarHtml(month, day)}
       <div class="form-grid" style="margin-top:12px;margin-bottom:0">
-        <label>Attendance date<input type="date" id="attDate" value="${esc(day)}" /></label>
+        <label>Attendance date<input type="text" class="dmy-in" id="attDate" inputmode="numeric" placeholder="DD-MM-YY" maxlength="10" autocomplete="off" value="${esc(fmtDate(day, { empty: '' }))}" /></label>
         <label>Month register<input type="month" id="attMonth" value="${esc(month)}" /></label>
         ${
           isOwner
@@ -2989,25 +3347,6 @@ function renderAttendance() {
         }
       </div>
     </div>
-    ${
-      isOwner
-        ? `<div class="panel">
-      <div class="panel-h"><div><h2>Hidden partners</h2>
-        <p>${hidden.length ? 'Unhide to show them on the register again' : 'Hide a partner from the register with the Hide button on their row'}</p></div></div>
-      ${
-        hidden.length
-          ? `<div class="list">${hidden
-              .map(
-                (a) =>
-                  `<div class="row"><div><strong>${esc(a.name)}</strong><small>Hidden from attendance</small></div>
-                    <button type="button" class="btn-primary" data-att-unhide="${a.id}">Unhide</button></div>`
-              )
-              .join('')}</div>`
-          : `<p class="muted">No hidden partners.</p>`
-      }
-    </div>`
-        : ''
-    }
     ${isOwner ? `<div class="panel">
       <div class="panel-h"><div><h2>Distribute work-days</h2>
         <p>If 10 days of work happen on this one date, split hajari across the selected partners. Pay = share × wage. TA is 1 per person per day, not × hajari.</p></div></div>
@@ -3029,19 +3368,20 @@ function renderAttendance() {
       </div>
     </div>` : ''}
     <div class="panel table-wrap">
-      <div class="panel-h"><div><h2>${isOwner ? 'Mark' : 'Hajari'} for ${esc(day)}</h2><p>Hajari units shown as numbers · TA once per day</p></div></div>
+      <div class="panel-h"><div><h2>${isOwner ? 'Mark' : 'Hajari'} for ${esc(fmtDate(day))}</h2><p>Hajari units shown as numbers · TA once per day</p></div></div>
       <table>
-        <thead><tr><th>Name</th><th>Rate</th><th>Hajari</th><th>TA days</th><th>Payable</th><th>Advance</th><th>Site / work</th><th>Day type</th><th>Status</th>${isOwner ? '<th>Mark</th>' : ''}</tr></thead>
+        <thead><tr><th>Name</th><th>Rate</th><th>Hajari</th><th>TA days</th><th>Pay (hajari×rate + TA)</th><th>Paid (all dates)</th><th>Due</th><th>Site / work</th><th>Day type</th><th>Status</th>${isOwner ? '<th>Mark</th>' : ''}</tr></thead>
         <tbody>${visible
           .map((a) => {
             const d = a.dayDetail || {};
             return `<tr>
               <td><strong>${esc(a.name)}</strong><div class="muted">${esc(a.role || '')}</div></td>
-              <td>${money(a.rate)}</td>
+              <td>${money(a.rate)}<div class="muted">${esc(fmtMonth(month))} rate</div></td>
               <td>${fmtHajiri(a.days)}${d.hajiri > 0 ? `<div class="muted">today ${fmtHajiri(d.hajiri)}</div>` : ''}</td>
               <td>${a.taDays || 0}${d.taFlag ? `<div class="muted">TA today</div>` : ''}</td>
-              <td>${money(a.payable)}</td>
-              <td>${money(a.advances || 0)}</td>
+              <td>${money(a.payable)}${Number(a.carryForward) ? `<div class="muted">CF ${money(a.carryForward)}</div>` : ''}</td>
+              <td class="att-tip">${money(a.paidAll != null ? a.paidAll : a.advances || 0)}${Number(a.paidMonth) ? `<div class="muted">this month ${money(a.paidMonth)}</div>` : ''}${paidTipHtml(a)}</td>
+              <td class="att-final-cell">${settlementHtml(a)}</td>
               <td class="muted">${esc(d.siteLabel || '—')}${d.workDone ? `<div>${esc(d.workDone)}</div>` : ''}${d.crewCount > 1 ? `<div>Crew ${d.crewCount}</div>` : ''}</td>
               <td>${(() => {
                 const wt = (state.attendanceRowType || {})[a.id] || d.workType || state.attendanceAllType || 'daily_wage';
@@ -3074,14 +3414,19 @@ function renderAttendance() {
       </table>
     </div>
     <div class="panel table-wrap">
-      <div class="panel-h"><div><h2>Month register ${esc(month)}</h2><p>Each cell is hajari count (A = absent)</p></div></div>
+      <div class="panel-h"><div><h2>Month register ${esc(fmtMonth(month))}</h2><p>Gross uses this month’s daily wage only. Earlier months keep their own rates and unpaid balance carries forward. <strong>Payment done</strong> is a wage settlement (not an advance) — date and details show in Final.</p></div></div>
       <div style="overflow:auto">
         <table class="boq att-register">
-          <thead><tr><th>Name</th>${cols.map((c) => `<th title="${esc(c)}">${esc(c.slice(8))}</th>`).join('')}<th>Hajari</th><th>TA</th><th>Pay</th></tr></thead>
+          <thead><tr><th>Name</th>${cols.map((c) => `<th title="${esc(fmtDate(c))}">${esc(c.slice(8))}</th>`).join('')}<th>Hajari</th><th>TA</th><th>Gross</th><th>Advance</th><th>Carry</th><th>Final</th>${canViewAtt ? '<th></th>' : ''}</tr></thead>
           <tbody>
             ${visible
               .map((a) => {
                 const reg = a.register || {};
+                const paysOnDay = {};
+                (a.payments || []).forEach((p) => {
+                  if (!(Number(p.amount) > 0) || !p.date) return;
+                  paysOnDay[p.date] = (paysOnDay[p.date] || 0) + Number(p.amount);
+                });
                 return `<tr>
                   <td><strong>${esc(a.name)}</strong></td>
                   ${cols
@@ -3106,12 +3451,17 @@ function renderAttendance() {
                         : letter === 'A'
                           ? 'absent'
                           : 'on';
-                      return `<td class="att-cell ${cls}" data-att-cell="${a.id}" data-att-date="${c}" title="${esc(c)} · ${esc(cell?.status || 'unmarked')} · ${units != null ? units + ' hajari' : ''}${cell?.taFlag ? ' · TA' : ''}${cell?.siteLabel ? ' · ' + esc(cell.siteLabel) : ''}">${letter}${cell?.taFlag && letter && letter !== 'A' ? 't' : ''}</td>`;
+                      const paidAmt = paysOnDay[c];
+                      return `<td class="att-cell ${cls}${paidAmt ? ' has-pay' : ''}" data-att-cell="${a.id}" data-att-date="${c}" title="${esc(c)} · ${esc(cell?.status || 'unmarked')} · ${units != null ? units + ' hajari' : ''}${cell?.taFlag ? ' · TA' : ''}${cell?.siteLabel ? ' · ' + esc(cell.siteLabel) : ''}${paidAmt ? ` · payment ${money(paidAmt)}` : ''}">${letter}${cell?.taFlag && letter && letter !== 'A' ? 't' : ''}${paidAmt ? `<span class="att-pay-mark">₹</span>` : ''}</td>`;
                     })
                     .join('')}
                   <td>${fmtHajiri(a.days)}</td>
                   <td>${a.taDays || 0}</td>
-                  <td>${money(a.payable)}</td>
+                  <td>${money(a.payable)}<div class="muted">${money(a.rate)}/day · ${esc(fmtMonth(month))}</div></td>
+                  <td class="att-tip">${money(a.advances || 0)}${advanceTipHtml(a)}</td>
+                  <td>${money(a.carryForward || 0)}</td>
+                  <td class="att-final-cell att-tip">${settlementHtml(a)}${paidTipHtml(a)}</td>
+                  ${canViewAtt ? `<td><button type="button" class="btn-secondary" data-att-pay="${a.id}" style="padding:4px 8px">Payment done</button></td>` : ''}
                 </tr>`;
               })
               .join('')}
@@ -3202,7 +3552,7 @@ function openChangePasswordSheet() {
   });
 
   document.getElementById('passForm').onsubmit = async (e) => {
-    e.preventDefault();
+  e.preventDefault();
     if (errEl) errEl.textContent = '';
     const fd = new FormData(e.target);
     const newPassword = String(fd.get('newPassword') || '');
@@ -3387,8 +3737,8 @@ async function openComplaintSheet() {
       </label>
       <label>Issue date
         <select name="issueDate" required>
-          <option value="${esc(today)}">Today · ${esc(today)}</option>
-          <option value="${esc(tomorrow)}">Tomorrow · ${esc(tomorrow)}</option>
+          <option value="${esc(today)}">Today · ${esc(fmtDate(today))}</option>
+          <option value="${esc(tomorrow)}">Tomorrow · ${esc(fmtDate(tomorrow))}</option>
         </select>
       </label>`
           : ''
@@ -3693,7 +4043,7 @@ function bindScreen() {
         </form>
       `);
       document.getElementById('complaintNoteForm').onsubmit = async (e) => {
-        e.preventDefault();
+  e.preventDefault();
         const fd = new FormData(e.target);
         try {
           setBusy(true, 'Saving…');
@@ -3716,8 +4066,8 @@ function bindScreen() {
       state.categoryId = btn.dataset.cat;
       if (state.view === 'home' && API.user.role === 'customer') {
         goView('services');
-        return;
-      }
+    return;
+  }
       render();
     };
   });
@@ -3777,10 +4127,17 @@ function bindScreen() {
     btn.onclick = () => openAttendanceDetail(Number(btn.dataset.attDetail));
   });
   document.querySelectorAll('[data-att-cell]').forEach((cell) => {
-    cell.onclick = () => {
-      state.attendanceDate = cell.dataset.attDate;
-      state.attendanceMonth = String(cell.dataset.attDate).slice(0, 7);
-      openAttendanceDetail(Number(cell.dataset.attCell));
+    cell.onclick = async () => {
+      const iso = cell.dataset.attDate;
+      const uid = Number(cell.dataset.attCell);
+      if (iso) {
+        state.attendanceDate = iso;
+        state.attendanceMonth = iso.slice(0, 7);
+        state.attendanceRowType = {};
+        await loadAttendanceData();
+        render();
+      }
+      if (API.user.role === 'admin') openAttendanceDetail(uid);
     };
   });
   async function goAttendanceDay(iso) {
@@ -3791,7 +4148,11 @@ function bindScreen() {
     await loadAttendanceData();
     render();
   }
-  document.getElementById('attDate')?.addEventListener('change', (e) => goAttendanceDay(e.target.value));
+  document.getElementById('attDate')?.addEventListener('change', (e) => {
+    const iso = parseDmyToIso(e.target.value);
+    if (iso) e.target.value = fmtDate(iso, { empty: '' });
+    goAttendanceDay(iso);
+  });
   document.getElementById('attMonth')?.addEventListener('change', async (e) => {
     const ym = e.target.value;
     if (!ym) return;
@@ -3830,6 +4191,7 @@ function bindScreen() {
     state.quoteLines = [];
     state.quoteRooms = [];
     state.quoteLineSearch = '';
+    state.quoteEditId = null;
     state.quoteMeta = defaultQuoteMeta();
     if (state.clients[0]) applyClientToMeta(state.clients[0].id);
     state.materialCategory = 'all';
@@ -3838,6 +4200,7 @@ function bindScreen() {
   });
   document.getElementById('cancelQuote')?.addEventListener('click', () => {
     state.quoteViewId = null;
+    state.quoteEditId = null;
     state.quoteDetail = null;
     goBack();
   });
@@ -3932,9 +4295,6 @@ function bindScreen() {
   document.querySelectorAll('[data-att-hide]').forEach((btn) => {
     btn.onclick = () => setPartnerAttendanceHidden(btn.dataset.attHide, true);
   });
-  document.querySelectorAll('[data-att-unhide]').forEach((btn) => {
-    btn.onclick = () => setPartnerAttendanceHidden(btn.dataset.attUnhide, false);
-  });
   document.getElementById('unhidePartner')?.addEventListener('change', (e) => {
     if (e.target.value) setPartnerAttendanceHidden(e.target.value, false);
   });
@@ -3943,8 +4303,21 @@ function bindScreen() {
   document.querySelectorAll('[data-att-ta]').forEach((btn) => {
     btn.onclick = () => togglePartnerTa(btn.dataset.attTa);
   });
+  document.getElementById('payMonth')?.addEventListener('change', async (e) => {
+    state.payMonth = e.target.value;
+    try {
+      const d = await API.get(`/people?month=${encodeURIComponent(state.payMonth)}`);
+      state.people = d.people || [];
+      render();
+    } catch (err) {
+      toast(err.message);
+    }
+  });
   document.querySelectorAll('[data-save-pay]').forEach((btn) => {
     btn.onclick = () => savePartnerPay(btn.dataset.savePay);
+  });
+  document.querySelectorAll('[data-att-pay]').forEach((btn) => {
+    btn.onclick = () => openWagePaymentSheet(Number(btn.dataset.attPay));
   });
   document.querySelectorAll('[data-kyc-docs]').forEach((btn) => {
     btn.onclick = () => openKycSheet(btn.dataset.kycDocs);
@@ -3955,21 +4328,24 @@ function bindScreen() {
   document.querySelectorAll('[data-ticket-att]').forEach((btn) => {
     btn.onclick = () => {
       const t = state.tickets.find((x) => String(x.id) === String(btn.dataset.ticketAtt));
-      openQuickAttendance({ siteLabel: t?.client || t?.siteName || '', hint: t ? `${t.code} · ${t.title}` : 'Ticket' });
+      openQuickAttendance({
+        siteLabel: t?.client || t?.siteName || '',
+        hint: t ? `${t.code} · ${t.title}` : 'Ticket',
+        clientId: t?.clientId,
+        siteId: t?.siteId
+      });
     };
   });
   document.querySelectorAll('[data-client-att]').forEach((btn) => {
-    btn.onclick = () => {
-      const c = findClient(btn.dataset.clientAtt);
-      openQuickAttendance({ siteLabel: c ? `${c.name}${c.location ? ' · ' + c.location : ''}` : '', hint: 'Client site' });
-    };
+    btn.onclick = () => openClientAttendanceSheet(btn.dataset.clientAtt);
   });
   document.querySelectorAll('[data-complaint-att]').forEach((btn) => {
     btn.onclick = () => {
       const c = (state.complaints || []).find((x) => String(x.id) === String(btn.dataset.complaintAtt));
       openQuickAttendance({
-        siteLabel: c?.customerName || '',
-        hint: c ? `${c.code} · ${c.subject}` : 'Complaint'
+        siteLabel: c?.clientName || c?.customerName || '',
+        hint: c ? `${c.code} · ${c.subject}` : 'Complaint',
+        clientId: c?.clientId
       });
     };
   });
@@ -4318,6 +4694,9 @@ function bindScreen() {
   document.getElementById('requestQuoteRevision')?.addEventListener('click', () => {
     if (state.quoteDetail?.id) openRevisionSheet(state.quoteDetail.id);
   });
+  document.getElementById('reviseQuoteBoq')?.addEventListener('click', () => {
+    if (state.quoteDetail?.id) startQuoteRevision(state.quoteDetail.id);
+  });
   document.querySelectorAll('[data-qfilter]').forEach((btn) => {
     btn.onclick = () => {
       state.quoteFilter = btn.dataset.qfilter;
@@ -4333,7 +4712,8 @@ function bindScreen() {
   document.querySelectorAll('[data-quote-rev]').forEach((btn) => {
     btn.onclick = (e) => {
       e.stopPropagation();
-      openRevisionSheet(btn.dataset.quoteRev);
+      if (API.user.role === 'admin' || API.user.role === 'manager') startQuoteRevision(btn.dataset.quoteRev);
+      else openRevisionSheet(btn.dataset.quoteRev);
     };
   });
   document.querySelectorAll('[data-quote-share]').forEach((btn) => {
@@ -4424,12 +4804,13 @@ function bindQuoteMetaFields() {
     'deliveryTerms',
     'warrantyTerms',
     'notes',
-    'exclusions'
+    'exclusions',
+    'revisionNote'
   ];
   map.forEach((key) => {
     const el = document.getElementById(`qm-${key}`);
     if (!el) return;
-    const evt = el.tagName === 'SELECT' || el.type === 'date' || el.type === 'number' ? 'change' : 'input';
+    const evt = el.tagName === 'SELECT' || el.type === 'date' || el.type === 'number' || el.classList.contains('dmy-in') ? 'change' : 'input';
     el.addEventListener(evt, () => {
       if (key === 'clientId') {
         applyClientToMeta(el.value);
@@ -4440,6 +4821,14 @@ function bindQuoteMetaFields() {
         state.quoteMeta.pricingMode = el.value;
         state.quoteLineSearch = '';
         render();
+        return;
+      }
+      if (key === 'quoteDate' || key === 'validUntil') {
+        const iso = parseDmyToIso(el.value);
+        if (iso) {
+          el.value = fmtDate(iso, { empty: '' });
+          state.quoteMeta[key] = iso;
+        }
         return;
       }
       state.quoteMeta[key] = el.type === 'number' ? Number(el.value) : el.value;
@@ -4795,6 +5184,8 @@ function bindBoqHitActions() {
       const catList = document.querySelector('.quote-catalog .mat-list');
       const scroll = catList ? catList.scrollTop : 0;
       const mat = state.materials.find((m) => String(m.id) === btn.dataset.boqAddMat);
+      const typed = btn.closest('.mat-item')?.querySelector('[data-mat-rate]');
+      if (mat && typed) mat.rate = Number(typed.value) || 0;
       addMaterialToQuote(mat);
       render();
       const newList = document.querySelector('.quote-catalog .mat-list');
@@ -4803,60 +5194,55 @@ function bindBoqHitActions() {
       if (search) search.focus();
     };
   });
+  document.querySelectorAll('[data-mat-rate]').forEach((input) => {
+    const save = () => saveCatalogMaterialRate(input.dataset.matRate, input.value);
+    input.onkeydown = (e) => e.stopPropagation();
+    input.onclick = (e) => e.stopPropagation();
+    input.onchange = save;
+    input.onblur = save;
+  });
   document.getElementById('boqAddNewProduct')?.addEventListener('click', () => {
-    openNewProductSheet(state.quoteLineSearch || '');
+    openNewProductSheet(state.quoteLineSearch || state.quoteCatQuery || '');
+  });
+  document.querySelectorAll('form.quick-add-prod').forEach((form) => {
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      submitQuickAddProduct(form);
+    };
   });
 }
 
+async function saveCatalogMaterialRate(id, raw) {
+  const n = Number(raw);
+  const rate = Number.isFinite(n) && n >= 0 ? Math.round((n + Number.EPSILON) * 100) / 100 : 0;
+  const mat = state.materials.find((m) => String(m.id) === String(id));
+  if (mat && Number(mat.rate) === rate) return;
+  if (mat) mat.rate = rate;
+  try {
+    const data = await API.patch(`/materials/${id}`, { rate });
+    if (data.material) {
+      const idx = state.materials.findIndex((m) => String(m.id) === String(id));
+      if (idx >= 0) state.materials[idx] = { ...state.materials[idx], ...data.material };
+    }
+  } catch (err) {
+    toast(err.message || 'Could not save rate');
+  }
+}
+
 function openNewProductSheet(presetName) {
-  const cats = (state.materialCategories || []).map((c) => c.name);
   openSheet(`
     <h2>Add new product</h2>
-    <p class="meta">Saved to the materials list and added to this BOQ</p>
+    <p class="meta">Name and rate only — saved to the product list and this BOQ</p>
     <form id="newProductForm" class="login-form">
       <label>Name<input name="name" required value="${esc(presetName || '')}" /></label>
-      <label>Category
-        <input name="category" list="np-cats" value="${esc(cats[0] || 'PIPE')}" required />
-        <datalist id="np-cats">${cats.map((c) => `<option value="${esc(c)}"></option>`).join('')}</datalist>
-      </label>
-      <label>Unit
-        <select name="unit">${unitOptions('Pcs')}</select>
-      </label>
-      <label>Rate ₹<input name="rate" type="number" min="0" step="0.01" value="0" /></label>
-      <label>GST %
-        <select name="gstPct"><option value="18">18</option><option value="0">0</option></select>
-      </label>
-      <button class="btn-primary" type="submit" style="width:100%">Save product &amp; add to BOQ</button>
+      <label>Rate ₹<input name="rate" type="number" min="0" step="0.01" value="" required placeholder="0" /></label>
+      <button class="btn-primary" type="submit" style="width:100%">Add to list &amp; BOQ</button>
     </form>
   `);
   document.getElementById('newProductForm').onsubmit = async (e) => {
     e.preventDefault();
-    const fd = new FormData(e.target);
-    const name = String(fd.get('name') || '').trim();
-    if (!name) return toast('Name is required');
-    const sku = `DK-NW-${Date.now().toString(36).toUpperCase()}`;
-    try {
-      setBusy(true, 'Saving product…');
-      const data = await API.post('/materials', {
-        sku,
-        category: String(fd.get('category') || 'PIPE').trim(),
-        name,
-        unit: fd.get('unit') || 'Pcs',
-        rate: Number(fd.get('rate')) || 0,
-        gstPct: Number(fd.get('gstPct')) === 0 ? 0 : 18
-      });
-      if (data.material) {
-        state.materials = [data.material, ...state.materials.filter((m) => m.id !== data.material.id)];
-        addMaterialToQuote(data.material);
-      }
-      closeSheet();
-      toast(`${name} added to materials & BOQ`);
-      render();
-    } catch (err) {
-      toast(err.message);
-    } finally {
-      setBusy(false);
-    }
+    closeSheet();
+    submitQuickAddProduct(e.target);
   };
 }
 
@@ -5132,7 +5518,9 @@ function handleAppEnter(e) {
     if (item) {
       addMaterialToQuote(item);
       render();
+      return;
     }
+    if (q) openNewProductSheet(state.quoteCatQuery);
     return;
   }
   if (e.target.closest('#sheet') && e.target.closest('form')) {
@@ -5291,17 +5679,23 @@ async function savePartnerPay(id) {
   const wageEl = document.querySelector(`[data-salary-id="${id}"]`);
   const taEl = document.querySelector(`[data-ta-id="${id}"]`);
   const deptEl = document.querySelector(`[data-dept-id="${id}"]`);
+  const monthEl = document.getElementById('payMonth');
+  const month = (monthEl && monthEl.value) || state.payMonth || localYmd().slice(0, 7);
+  state.payMonth = month;
   try {
     const data = await API.patch(`/people/${id}/payroll`, {
       dailyWage: wageEl ? Number(wageEl.value) : undefined,
       taRate: taEl ? Number(taEl.value) : undefined,
-      department: deptEl ? deptEl.value : undefined
+      department: deptEl ? deptEl.value : undefined,
+      month
     });
     if (data.person) {
       const i = state.people.findIndex((p) => String(p.id) === String(id));
       if (i >= 0) state.people[i] = { ...state.people[i], ...data.person };
     }
-    toast('Salary / TA saved');
+    toast(`Salary / TA saved for ${fmtMonth(month)}`);
+    const list = await API.get(`/people?month=${encodeURIComponent(month)}`);
+    if (list.people) state.people = list.people;
     render();
   } catch (err) {
     toast(err.message);
@@ -5331,7 +5725,7 @@ async function openKycSheet(userId) {
       docs.length
         ? docs
             .map(
-              (d) => `<div class="row"><div><strong>${esc(d.kind)}</strong><small>${esc(d.fileName || '')} · ${esc(String(d.createdAt || '').slice(0, 16))}</small></div>
+              (d) => `<div class="row"><div><strong>${esc(d.kind)}</strong><small>${esc(d.fileName || '')} · ${esc(fmtDateTime(d.createdAt))}</small></div>
               <span class="job-actions">
                 <button type="button" class="btn-secondary" data-kyc-view="${d.id}">View</button>
                 ${API.user.role !== 'resource' ? `<button type="button" class="btn-secondary" data-kyc-del="${d.id}">Delete</button>` : ''}
@@ -5422,7 +5816,43 @@ async function openKycSheet(userId) {
   };
 }
 
-async function openQuickAttendance({ siteLabel, hint } = {}) {
+function openClientAttendanceSheet(clientId) {
+  const c = findClient(clientId);
+  if (!c) return;
+  const visits = c.visits || [];
+  const people = c.peopleOnSite || [];
+  openSheet(`
+    <h2>${esc(c.name)}</h2>
+    <p class="meta"><strong>Total attendance ${esc(fmtHajiri(c.totalHajiri || 0))} hajiri</strong> · ${c.visitCount || 0} visits · ${people.length} people${people.length ? ` · ${esc(people.join(', '))}` : ''}</p>
+    <div class="list">${(c.peopleTotals || [])
+      .map(
+        (p) =>
+          `<div class="row"><div><strong>${esc(p.name)}</strong><small>Total ${esc(fmtHajiri(p.hajiri))} hajiri · ${p.visits} day${p.visits === 1 ? '' : 's'}</small></div></div>`
+      )
+      .join('')}</div>
+    <div class="list">${
+      visits.length
+        ? visits
+            .map(
+              (v) =>
+                `<div class="row"><div><strong>${esc(v.name)}</strong><small>${esc(fmtDate(v.date))}${v.hajiri ? ` · ${esc(fmtHajiri(v.hajiri))} hajiri` : ''}${v.department ? ` · ${esc(v.department)}` : ''}${v.workDone ? ` · ${esc(v.workDone)}` : ''}</small></div>${badge(v.status)}</div>`
+            )
+            .join('')
+        : '<div class="empty"><h3>No visits yet</h3><p>When attendance is marked with this client as site / party, people show here.</p></div>'
+    }</div>
+    ${API.user.role === 'admin' ? `<button class="btn-primary" type="button" id="markClientAtt" style="width:100%;margin-top:12px">Mark who went</button>` : ''}
+  `);
+  document.getElementById('markClientAtt')?.addEventListener('click', () => {
+    openQuickAttendance({
+      siteLabel: `${c.name}${c.location ? ' · ' + c.location : ''}`,
+      hint: c.name,
+      clientId: c.id,
+      siteId: c.sites && c.sites[0] ? c.sites[0].id : undefined
+    });
+  });
+}
+
+async function openQuickAttendance({ siteLabel, hint, clientId, siteId } = {}) {
   if (API.user.role !== 'admin') return toast('Only owner can mark attendance');
   if (!state.attendance?.length) {
     try {
@@ -5437,7 +5867,7 @@ async function openQuickAttendance({ siteLabel, hint } = {}) {
     <h2>Mark attendance</h2>
     <p class="meta">${esc(hint || '')} · TA is 1 per partner per day</p>
     <form id="quickAttForm" class="login-form">
-      <label>Date<input name="date" type="date" value="${esc(day)}" /></label>
+      <label>Date<input name="date" class="dmy-in" type="text" inputmode="numeric" placeholder="DD-MM-YY" maxlength="10" autocomplete="off" value="${esc(fmtDate(day, { empty: '' }))}" /></label>
       <label>Status
         <select name="status">
           <option value="Present">Present</option>
@@ -5463,7 +5893,7 @@ async function openQuickAttendance({ siteLabel, hint } = {}) {
     const ids = [...e.target.querySelectorAll('input[name="uids"]:checked')].map((el) => Number(el.value));
     if (!ids.length) return toast('Select at least one partner');
     const status = fd.get('status');
-    const date = fd.get('date');
+    const date = parseDmyToIso(fd.get('date')) || fd.get('date');
     const total = parseHajiri(fd.get('hajiri'));
     const units = total != null && total > 0 ? total : status === 'Half day' ? 0.5 : 1;
     const ta = Boolean(fd.get('taFlag'));
@@ -5476,7 +5906,9 @@ async function openQuickAttendance({ siteLabel, hint } = {}) {
           totalHajiri: units,
           userIds: ids,
           taFlag: ta,
-          siteLabel: site
+          siteLabel: site,
+          clientId: clientId || undefined,
+          siteId: siteId || undefined
         });
       } else {
         for (const id of ids) {
@@ -5486,13 +5918,21 @@ async function openQuickAttendance({ siteLabel, hint } = {}) {
             date,
             hajiri: status === 'Absent' ? 0 : units,
             siteLabel: site,
-            taFlag: status === 'Absent' ? false : ta
+            taFlag: status === 'Absent' ? false : ta,
+            clientId: clientId || undefined,
+            siteId: siteId || undefined
           });
         }
       }
       closeSheet();
       toast(`Attendance saved for ${ids.length}`);
       await loadAttendanceData();
+      if (state.view === 'clients') {
+        try {
+          const d = await API.get('/clients');
+          state.clients = d.clients || state.clients;
+        } catch (_) {}
+      }
       render();
     } catch (err) {
       toast(err.message);
@@ -5585,9 +6025,17 @@ function dismissOpsPopup() {
 }
 
 async function loadAttendanceData() {
+  const month = state.attendanceMonth || localYmd().slice(0, 7);
+  let date = state.attendanceDate || localYmd();
+  if (!String(date).startsWith(month)) {
+    const d = Number(String(date).slice(8, 10)) || 1;
+    const last = new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).getDate();
+    date = `${month}-${String(Math.min(d, last)).padStart(2, '0')}`;
+    state.attendanceDate = date;
+  }
   const q = new URLSearchParams({
-    month: state.attendanceMonth || localYmd().slice(0, 7),
-    date: state.attendanceDate || localYmd()
+    month,
+    date
   });
   const d = await API.get(`/attendance?${q}`);
   state.attendance = d.attendance || [];
@@ -5634,7 +6082,7 @@ async function applyDayTypeToAll() {
         hajiri: parseHajiri(a.dayDetail.hajiri) > 0 ? parseHajiri(a.dayDetail.hajiri) : undefined
       });
     }
-    toast(`${workType === 'contract' ? 'Contract' : 'Daily wage'} applied to ${marked.length} on ${date}`);
+    toast(`${workType === 'contract' ? 'Contract' : 'Daily wage'} applied to ${marked.length} on ${fmtDate(date)}`);
     await loadAttendanceData();
     render();
   } catch (err) {
@@ -5647,7 +6095,7 @@ async function markAttendanceAll(status = 'Present') {
     const workType = document.getElementById('dayWorkType')?.value || 'daily_wage';
     const date = state.attendanceDate || localYmd();
     const data = await API.post('/attendance', { markAll: true, status, workType, date });
-    toast(`Marked ${data.marked} on ${date} · ${status}`);
+    toast(`Marked ${data.marked} on ${fmtDate(date)} · ${status}`);
     await loadAttendanceData();
     render();
   } catch (err) {
@@ -5661,9 +6109,10 @@ function openAttendanceDetail(userId) {
   if (!a) return;
   const d = a.dayDetail || {};
   const date = state.attendanceDate || localYmd();
+  const month = state.attendanceMonth || date.slice(0, 7);
   openSheet(`
     <h2>Hajari detail</h2>
-    <p class="meta">${esc(a.name)} · ${esc(date)}</p>
+    <p class="meta">${esc(a.name)} · ${esc(fmtDate(date))}</p>
     <form id="attDetailForm" class="login-form">
       <label>Status
         <select name="status">
@@ -5676,15 +6125,25 @@ function openAttendanceDetail(userId) {
       <label>Site / party<input name="siteLabel" value="${esc(d.siteLabel || '')}" placeholder="e.g. Kandivali · RCL" /></label>
       <label>People with them<input name="crewCount" type="number" min="0" step="1" value="${d.crewCount || 1}" /></label>
       <label>Work doing<textarea name="workDone" rows="2" placeholder="Slab piping, box fitting…">${esc(d.workDone || '')}</textarea></label>
-      <label>Advance ₹<input name="advanceAmount" type="number" min="0" step="0.01" value="${d.advanceAmount || 0}" /></label>
+      <label>Advance ₹ (this date)<input name="advanceAmount" type="number" min="0" step="0.01" value="${d.advanceAmount || 0}" /></label>
+      <label>Daily wage for ${esc(fmtMonth(month))}<input name="dailyWage" type="number" min="0" step="1" value="${Number(a.rate) || 0}" /></label>
       <label class="row" style="border:0"><span><input type="checkbox" name="taFlag" ${d.taFlag ? 'checked' : ''} /> Travelling allowance (1 per day, not × hajari)</span></label>
+      <p class="muted">Wage change applies to ${esc(fmtMonth(month))} only. Use Pay on the month register for settlement (not advance).</p>
       <button class="btn-primary" type="submit" style="width:100%">Save</button>
     </form>
   `);
   document.getElementById('attDetailForm').onsubmit = async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
+    const nextWage = Number(fd.get('dailyWage'));
     closeSheet();
+    if (Number.isFinite(nextWage) && nextWage !== Number(a.rate)) {
+      try {
+        await API.post('/attendance/wage-rate', { userId: a.id, month, dailyWage: nextWage, taRate: a.taRate });
+      } catch (err) {
+        toast(err.message);
+      }
+    }
     await markOneAttendance(a.id, fd.get('status'), {
       hajiri: parseHajiri(fd.get('hajiri')),
       siteLabel: fd.get('siteLabel'),
@@ -5693,6 +6152,67 @@ function openAttendanceDetail(userId) {
       advanceAmount: fd.get('advanceAmount'),
       taFlag: Boolean(fd.get('taFlag'))
     });
+  };
+}
+
+function openWagePaymentSheet(userId) {
+  if (!['admin', 'manager'].includes(API.user.role)) return toast('Only owner can record wage payment');
+  const a = state.attendance.find((x) => String(x.id) === String(userId));
+  if (!a) return;
+  const date = state.attendanceDate || localYmd();
+  const monthPays = (a.payments || []).filter((p) => Number(p.amount) > 0);
+  openSheet(`
+    <h2>Payment done</h2>
+    <p class="meta">${esc(a.name)} · wage settlement (not advance) · due ${money(a.due != null ? a.due : a.netPay)}</p>
+    <div class="list">${
+      monthPays.length
+        ? monthPays
+            .map(
+              (p) =>
+                `<div class="row"><div><strong>${esc(fmtDate(p.date))} · ${money(p.amount)}</strong><small>${esc(p.details || 'Payment')}</small></div>
+                ${API.user.role === 'admin' ? `<button type="button" class="btn-secondary" data-del-pay="${p.id}">Remove</button>` : ''}</div>`
+            )
+            .join('')
+        : '<div class="empty"><h3>No payments this month yet</h3></div>'
+    }</div>
+    <form id="wagePayForm" class="login-form" style="margin-top:14px">
+      <label>Payment date<input name="date" type="text" class="dmy-in" inputmode="numeric" placeholder="DD-MM-YY" maxlength="10" value="${esc(fmtDate(date, { empty: '' }))}" /></label>
+      <label>Amount ₹<input name="amount" type="number" min="0.01" step="0.01" required /></label>
+      <label>Details<textarea name="details" rows="2" placeholder="Cash / UPI / bank ref, reason…"></textarea></label>
+      <button class="btn-primary" type="submit" style="width:100%">Save payment done</button>
+    </form>
+  `);
+  document.querySelectorAll('[data-del-pay]').forEach((btn) => {
+    btn.onclick = async () => {
+      try {
+        await API.del(`/attendance/payment/${btn.dataset.delPay}`);
+        toast('Payment removed');
+        closeSheet();
+        await loadAttendanceData();
+        render();
+      } catch (err) {
+        toast(err.message);
+      }
+    };
+  });
+  document.getElementById('wagePayForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const iso = parseDmyToIso(fd.get('date')) || date;
+    try {
+      await API.post('/attendance/payment', {
+        userId: a.id,
+        date: iso,
+        amount: Number(fd.get('amount')),
+        details: fd.get('details') || ''
+      });
+      closeSheet();
+      toast('Payment recorded');
+      await loadAttendanceData();
+      render();
+    } catch (err) {
+      toast(err.message);
+    }
   };
 }
 
@@ -5720,16 +6240,90 @@ async function setQuoteDecision(quoteId, status, extra = {}) {
   }
 }
 
+async function startQuoteRevision(quoteId) {
+  if (API.user.role !== 'admin' && API.user.role !== 'manager') {
+    return toast('Only owner or manager can revise the BOQ');
+  }
+  try {
+    setBusy(true, 'Loading BOQ…');
+    const data = await API.get(`/quotations/${quoteId}`);
+    const q = data.quotation;
+    if (!q) throw new Error('Quotation not found');
+    state.quoteEditId = q.id;
+    state.quoteViewId = q.id;
+    state.quoteDetail = q;
+    const meta = defaultQuoteMeta();
+    state.quoteMeta = {
+      ...meta,
+      clientId: q.clientId || '',
+      title: q.title || q.scope || '',
+      scope: q.scope || q.title || '',
+      contactName: q.contactName || '',
+      contactPhone: q.contactPhone || q.clientPhone || '',
+      contactEmail: q.contactEmail || q.clientEmail || '',
+      siteAddress: q.siteAddress || q.clientAddress || '',
+      clientGstin: q.clientGstin || '',
+      placeOfSupply: q.placeOfSupply || meta.placeOfSupply,
+      quoteDate: String(q.quoteDate || meta.quoteDate).slice(0, 10),
+      validUntil: String(q.validUntil || meta.validUntil).slice(0, 10),
+      discountPct: Number(q.discountPct || 0),
+      gstMode: q.gstMode || 'exclusive',
+      pricingMode: q.pricingMode || 'with_material',
+      drawingNotes: q.drawingNotes || '',
+      paymentTerms: q.paymentTerms || meta.paymentTerms,
+      deliveryTerms: q.deliveryTerms || meta.deliveryTerms,
+      warrantyTerms: q.warrantyTerms || meta.warrantyTerms,
+      notes: q.notes || meta.notes,
+      exclusions: q.exclusions || meta.exclusions,
+      revisionNote: q.revisionNote || '',
+      quoteCode: q.code,
+      currentRevision: q.revision || 1,
+      firstPaymentPct: meta.firstPaymentPct,
+      firstPaymentAmount: Number(q.firstPayment || 0),
+      advanceMode: Number(q.firstPayment) > 0 ? 'amount' : 'percent'
+    };
+    state.quoteLines = (q.items || []).map((l) => ({
+      materialId: l.materialId || null,
+      sku: l.sku || '',
+      category: l.category || '',
+      description: l.description || '',
+      specs: l.specs || '',
+      unit: l.unit || 'Nos',
+      qty: Number(l.qty) || 0,
+      rate: Number(l.rate) || 0,
+      gstPct: Number(l.gstPct != null ? l.gstPct : 18),
+      discountPct: Number(l.discountPct || 0),
+      hsn: l.hsn || ''
+    }));
+    state.quoteRooms = (q.rooms || []).map((r) => ({
+      roomName: r.roomName || '',
+      pointType: r.pointType || 'Electrical point',
+      pointCount: Number(r.pointCount) || 0,
+      ratePerPoint: Number(r.ratePerPoint) || 0,
+      notes: r.notes || ''
+    }));
+    state.quoteLineSearch = '';
+    goView('quote-new');
+  } catch (err) {
+    toast(err.message || 'Could not open revision');
+  } finally {
+    setBusy(false);
+  }
+}
+
 function openRevisionSheet(quoteId) {
+  if (API.user.role !== 'customer') {
+    return toast('The customer sends the revision note. You revise the BOQ.');
+  }
   const q = state.quotations.find((x) => String(x.id) === String(quoteId)) || state.quoteDetail;
   openSheet(`
-    <h2>Request revision</h2>
-    <p class="meta">${esc(q?.code || '')} · current Rev ${q?.revision || 1}</p>
+    <h2>Send revision note</h2>
+    <p class="meta">${esc(q?.code || '')} · Rev ${q?.revision || 1} · owner/manager will update the BOQ</p>
     <form id="revForm" class="login-form">
       <label>What should change?
         <textarea name="revisionNote" rows="4" required placeholder="e.g. Reduce lighting BOQ, change GST, extra points in hall">${esc(q?.revisionNote || '')}</textarea>
       </label>
-      <button class="btn-primary" type="submit" style="width:100%">Send revision request</button>
+      <button class="btn-primary" type="submit" style="width:100%">Send note to DeepKamal</button>
     </form>
   `);
   document.getElementById('revForm').onsubmit = async (e) => {
@@ -5817,7 +6411,7 @@ async function saveQuotation(status = 'Sent') {
   }
   const calc = quoteMath();
   try {
-    const data = await API.post('/quotations', {
+    const payload = {
       clientId: Number(m.clientId),
       title: m.title || undefined,
       scope: m.title || undefined,
@@ -5827,8 +6421,8 @@ async function saveQuotation(status = 'Sent') {
       siteAddress: m.siteAddress,
       clientGstin: m.clientGstin,
       placeOfSupply: m.placeOfSupply,
-      quoteDate: m.quoteDate,
-      validUntil: m.validUntil,
+      quoteDate: parseDmyToIso(m.quoteDate) || m.quoteDate,
+      validUntil: parseDmyToIso(m.validUntil) || m.validUntil,
       paymentTerms: m.paymentTerms,
       deliveryTerms: m.deliveryTerms,
       warrantyTerms: m.warrantyTerms,
@@ -5867,12 +6461,21 @@ async function saveQuotation(status = 'Sent') {
               gstPct: Number(l.gstPct) || 18,
               discountPct: Number(l.discountPct) || 0,
               hsn: l.hsn
-            }))
-    });
-    toast(`Saved ${data.quotation.code} · ${money(data.quotation.amount)}`);
+            })),
+      revisionNote: m.revisionNote || undefined
+    };
+    const data = state.quoteEditId
+      ? await API.put(`/quotations/${state.quoteEditId}`, payload)
+      : await API.post('/quotations', payload);
+    toast(
+      state.quoteEditId
+        ? `Revision ${data.quotation.revision} saved · ${data.quotation.code} · ${money(data.quotation.amount)}`
+        : `Saved ${data.quotation.code} · ${money(data.quotation.amount)}`
+    );
     state.quoteLines = [];
     state.quoteRooms = [];
     state.quoteLineSearch = '';
+    state.quoteEditId = null;
     state.quoteMeta = defaultQuoteMeta();
     await loadAll();
     state.quoteDetail = data.quotation;
@@ -5918,6 +6521,8 @@ function render() {
   else root.innerHTML = renderOpsHome();
   bindScreen();
   applyI18n(document.getElementById('app') || document);
+  bindNotifyDock();
+  paintNotifyDock();
 }
 
 async function enterApp() {
@@ -5966,6 +6571,7 @@ async function enterApp() {
       state.tickets = t.tickets || state.tickets;
       state.complaints = c.complaints || state.complaints;
       maybeShowOpsPopup();
+      refreshNotifyDock();
     } catch (_) {
       /* ignore */
     }
