@@ -413,6 +413,18 @@ async function ensureViewData(view) {
   const role = API.user?.role;
   const tasks = [];
   try {
+    if (view === 'home' && (role === 'admin' || role === 'manager')) {
+      tasks.push(API.get('/dashboard').then((d) => (state.dashboard = d)));
+      tasks.push(API.get('/tickets').then((d) => (state.tickets = d.tickets || [])));
+      tasks.push(
+        API.get('/services/catalog').then((d) => {
+          state.categories = d.categories || [];
+          state.services = d.services || [];
+        })
+      );
+      tasks.push(API.get('/services/orders').then((d) => (state.orders = d.orders || [])));
+      tasks.push(API.get('/notifications').then((d) => (state.notifications = d.notifications || [])));
+    }
     if (view === 'dispatch' && (role === 'admin' || role === 'manager')) {
       tasks.push(API.get('/tickets/dispatch').then((d) => (state.dispatch = d)));
       tasks.push(API.get('/tickets').then((d) => (state.tickets = d.tickets)).catch(() => {}));
@@ -1566,10 +1578,12 @@ async function refreshWorkspace({ silent = false } = {}) {
   }
   try {
     if (!silent) setBusy(true, 'Refreshing…');
-    await loadAll({ waitAll: true });
+    // Refresh only the active screen. Loading every module (and then loading
+    // the active screen a second time) made manual and 20-second live syncs
+    // needlessly wait on dozens of unrelated endpoints.
     await ensureViewData(state.view);
     if (!silent || !liveRefreshBlocked()) render();
-    if (!silent) toast('Refreshed from database');
+    if (!silent) toast('Screen synced from database');
   } catch (err) {
     if (!silent) toast(err.message || 'Could not refresh');
   } finally {

@@ -71,6 +71,10 @@ let payrollTablesTried = false;
 async function ensurePayrollTables() {
   if (payrollTablesTried) return;
   payrollTablesTried = true;
+  // PostgreSQL production schemas are managed by Supabase migrations. The
+  // runtime DB role may not have CREATE privileges, so do not hide migration
+  // failures behind best-effort DDL here.
+  if (db.driver === 'postgres') return;
   const pg = db.driver === 'postgres';
   const rateSql = pg
     ? `CREATE TABLE IF NOT EXISTS partner_wage_rates (
@@ -216,98 +220,122 @@ async function setMonthWage(userId, month, { dailyWage, taRate } = {}) {
 }
 
 async function partnerPayLedger(userId, month, fallbackWage, fallbackTa) {
-  await ensurePayrollTables();
+  const rows = await partnerPayLedgers([{ id: userId, daily_wage: fallbackWage, ta_rate: fallbackTa }], month);
+  return rows.get(Number(userId));
+}
+
+async function partnerPayLedgers(users, month) {
   const ym = validMonth(month) || todayIso().slice(0, 7);
-  const rateRows = await loadRateRows(userId);
-  const monthRate = pickRate(rateRows, ym, fallbackWage, fallbackTa);
+  const list = (users || []).filter((user) => Number(user?.id) > 0);
+  if (!list.length) return new Map();
 
-  const days = await db
-    .prepare(`SELECT date, status, hajiri, ta_flag, advance_amount FROM attendance WHERE user_id = ?`)
-    .all(userId);
-  const claims = await db
-    .prepare(
-      `SELECT amount, status, created_at FROM salary_claims
-       WHERE user_id = ? AND status IN ('Paid','Approved')`
-    )
-    .all(userId);
-  const payments = await db
-    .prepare(
-      `SELECT id, pay_date, amount, details FROM partner_wage_payments WHERE user_id = ? ORDER BY pay_date, id`
-    )
-    .all(userId);
+  const ids = list.map((user) => Number(user.id));
+  const marks = ids.map(() => '?').join(', ');
+  const [days, claims] = await Promise.all([
+    db.prepare(`SELECT user_id, date, status, hajiri, ta_flag, advance_amount FROM attendance WHERE user_id IN (${marks})`).all(...ids),
+    db.prepare(`SELECT user_id, amount, status, created_at FROM salary_claims WHERE user_id IN (${marks}) AND status IN ('Paid','Approved')`).all(...ids)
+  ]);
 
-  let earnedMonth = 0;
-  let earnedPrior = 0;
-  let paidMonth = 0;
-  let paidPrior = 0;
-  const paidBreakdown = [];
+  let rateRows = [];
+  let payments = [];
+  try {
+    [rateRows, payments] = await Promise.all([
+      db.prepare(`SELECT user_id, month, daily_wage, ta_rate FROM partner_wage_rates WHERE user_id IN (${marks}) ORDER BY user_id, month`).all(...ids),
+      db.prepare(`SELECT id, user_id, pay_date, amount, details FROM partner_wage_payments WHERE user_id IN (${marks}) ORDER BY user_id, pay_date, id`).all(...ids)
+    ]);
+  } catch (error) {
+    // Attendance and salary claims predate the optional monthly-rate/payment
+    // tables. Keep attendance and wage balances usable until migration 014 is
+    // applied; only suppress the specific missing-table condition.
+    if (error?.code !== '42P01' && !/relation .* does not exist/i.test(error?.message || '')) throw error;
+    rateRows = [];
+    payments = [];
+  }
 
-  for (const d of days) {
-    const key = isoDate(d.date);
-    if (!key) continue;
-    const dayMonth = key.slice(0, 7);
-    const r = pickRate(rateRows, dayMonth, fallbackWage, fallbackTa);
-    const earned = creditFor(d.status, r.dailyWage, d.hajiri, d.ta_flag, r.taRate);
-    const paid = Number(d.advance_amount || 0);
-    if (dayMonth === ym) {
-      earnedMonth += earned;
-      paidMonth += paid;
-    } else if (dayMonth < ym) {
-      earnedPrior += earned;
-      paidPrior += paid;
+  const group = (rows) => {
+    const byUser = new Map();
+    for (const row of rows || []) {
+      const id = Number(row.user_id);
+      if (!byUser.has(id)) byUser.set(id, []);
+      byUser.get(id).push(row);
     }
-    if (paid > 0) {
-      paidBreakdown.push({ date: key, amount: roundMoney(paid), kind: 'advance' });
-    }
-  }
-
-  for (const c of claims) {
-    const key = isoDate(c.created_at) || String(c.created_at || '').slice(0, 10);
-    const cMonth = key.slice(0, 7);
-    const amt = Number(c.amount || 0);
-    if (!(amt > 0)) continue;
-    if (cMonth === ym) paidMonth += amt;
-    else if (cMonth && cMonth < ym) paidPrior += amt;
-    paidBreakdown.push({ date: key, amount: roundMoney(amt), kind: 'claim' });
-  }
-
-  const paymentRows = [];
-  for (const p of payments || []) {
-    const key = isoDate(p.pay_date);
-    if (!key) continue;
-    const pMonth = key.slice(0, 7);
-    const amt = Number(p.amount || 0);
-    if (!(amt > 0)) continue;
-    if (pMonth === ym) paidMonth += amt;
-    else if (pMonth < ym) paidPrior += amt;
-    const row = {
-      id: p.id,
-      date: key,
-      amount: roundMoney(amt),
-      kind: 'payment',
-      details: p.details || ''
-    };
-    paidBreakdown.push(row);
-    paymentRows.push(row);
-  }
-
-  paidBreakdown.sort((a, b) => String(a.date).localeCompare(String(b.date)) || Number(a.id || 0) - Number(b.id || 0));
-  const carryForward = roundMoney(earnedPrior - paidPrior);
-  const paidAll = roundMoney(paidPrior + paidMonth);
-  const due = roundMoney(earnedPrior + earnedMonth - paidAll);
-  return {
-    earnedMonth: roundMoney(earnedMonth),
-    earnedPrior: roundMoney(earnedPrior),
-    paidMonth: roundMoney(paidMonth),
-    paidPrior: roundMoney(paidPrior),
-    paidAll,
-    carryForward,
-    due,
-    paidBreakdown,
-    payments: paymentRows,
-    rate: monthRate.dailyWage,
-    taRate: monthRate.taRate
+    return byUser;
   };
+  const ratesByUser = group(rateRows);
+  const daysByUser = group(days);
+  const claimsByUser = group(claims);
+  const paymentsByUser = group(payments);
+  const ledgers = new Map();
+
+  for (const user of list) {
+    const id = Number(user.id);
+    const rates = ratesByUser.get(id) || [];
+    const monthRate = pickRate(rates, ym, user.daily_wage, user.ta_rate);
+    let earnedMonth = 0;
+    let earnedPrior = 0;
+    let paidMonth = 0;
+    let paidPrior = 0;
+    const paidBreakdown = [];
+
+    for (const day of daysByUser.get(id) || []) {
+      const key = isoDate(day.date);
+      if (!key) continue;
+      const dayMonth = key.slice(0, 7);
+      const rate = pickRate(rates, dayMonth, user.daily_wage, user.ta_rate);
+      const earned = creditFor(day.status, rate.dailyWage, day.hajiri, day.ta_flag, rate.taRate);
+      const paid = Number(day.advance_amount || 0);
+      if (dayMonth === ym) {
+        earnedMonth += earned;
+        paidMonth += paid;
+      } else if (dayMonth < ym) {
+        earnedPrior += earned;
+        paidPrior += paid;
+      }
+      if (paid > 0) paidBreakdown.push({ date: key, amount: roundMoney(paid), kind: 'advance' });
+    }
+
+    for (const claim of claimsByUser.get(id) || []) {
+      const key = isoDate(claim.created_at) || String(claim.created_at || '').slice(0, 10);
+      const claimMonth = key.slice(0, 7);
+      const amount = Number(claim.amount || 0);
+      if (!(amount > 0)) continue;
+      if (claimMonth === ym) paidMonth += amount;
+      else if (claimMonth && claimMonth < ym) paidPrior += amount;
+      paidBreakdown.push({ date: key, amount: roundMoney(amount), kind: 'claim' });
+    }
+
+    const paymentRows = [];
+    for (const payment of paymentsByUser.get(id) || []) {
+      const key = isoDate(payment.pay_date);
+      if (!key) continue;
+      const paymentMonth = key.slice(0, 7);
+      const amount = Number(payment.amount || 0);
+      if (!(amount > 0)) continue;
+      if (paymentMonth === ym) paidMonth += amount;
+      else if (paymentMonth < ym) paidPrior += amount;
+      const row = { id: payment.id, date: key, amount: roundMoney(amount), kind: 'payment', details: payment.details || '' };
+      paidBreakdown.push(row);
+      paymentRows.push(row);
+    }
+
+    paidBreakdown.sort((a, b) => String(a.date).localeCompare(String(b.date)) || Number(a.id || 0) - Number(b.id || 0));
+    const carryForward = roundMoney(earnedPrior - paidPrior);
+    const paidAll = roundMoney(paidPrior + paidMonth);
+    ledgers.set(id, {
+      earnedMonth: roundMoney(earnedMonth),
+      earnedPrior: roundMoney(earnedPrior),
+      paidMonth: roundMoney(paidMonth),
+      paidPrior: roundMoney(paidPrior),
+      paidAll,
+      carryForward,
+      due: roundMoney(earnedPrior + earnedMonth - paidAll),
+      paidBreakdown,
+      payments: paymentRows,
+      rate: monthRate.dailyWage,
+      taRate: monthRate.taRate
+    });
+  }
+  return ledgers;
 }
 
 async function recalcWageBalance(userId) {
@@ -365,6 +393,7 @@ module.exports = {
   loadAllRateRows,
   setMonthWage,
   partnerPayLedger,
+  partnerPayLedgers,
   recalcWageBalance,
   recordWagePayment,
   deleteWagePayment

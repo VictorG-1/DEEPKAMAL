@@ -9,7 +9,7 @@ const {
   monthKey,
   todayIso,
   validMonth,
-  partnerPayLedger,
+  partnerPayLedgers,
   recalcWageBalance,
   setMonthWage,
   recordWagePayment,
@@ -199,15 +199,33 @@ router.get('/', requireAuth, requireRole('admin', 'manager', 'resource'), async 
   const dim = daysInMonth(month);
   const dateCols = Array.from({ length: dim }, (_, i) => `${month}-${String(i + 1).padStart(2, '0')}`);
 
-  const rows = await Promise.all(
-    resources.map(async (r) => {
-      const days = await db
+  // Load attendance and payroll data in batches. The previous per-resource
+  // queries made this endpoint issue dozens of sequential database roundtrips.
+  const resourceIds = resources.map((r) => Number(r.id));
+  const attendanceByUser = new Map();
+  let ledgers = new Map();
+  if (resourceIds.length) {
+    const marks = resourceIds.map(() => '?').join(', ');
+    const [attendanceRows, payrollLedgers] = await Promise.all([
+      db
         .prepare(
-          `SELECT date, status, hajiri, crew_count, work_done, site_label, advance_amount, work_type, ta_flag
-           FROM attendance WHERE user_id = ? AND CAST(date AS TEXT) LIKE ?`
+          `SELECT user_id, date, status, hajiri, crew_count, work_done, site_label, advance_amount, work_type, ta_flag
+           FROM attendance WHERE user_id IN (${marks}) AND CAST(date AS TEXT) LIKE ?`
         )
-        .all(r.id, `${month}-%`);
+        .all(...resourceIds, `${month}-%`),
+      partnerPayLedgers(resources, month)
+    ]);
+    for (const row of attendanceRows) {
+      const id = Number(row.user_id);
+      if (!attendanceByUser.has(id)) attendanceByUser.set(id, []);
+      attendanceByUser.get(id).push(row);
+    }
+    ledgers = payrollLedgers;
+  }
 
+  const rows = await Promise.all(
+    resources.map((r) => {
+      const days = attendanceByUser.get(Number(r.id)) || [];
       let presentDays = 0;
       let advances = 0;
       let taDays = 0;
@@ -248,7 +266,19 @@ router.get('/', requireAuth, requireRole('admin', 'manager', 'resource'), async 
 
       const fallbackWage = Number(r.daily_wage || 0);
       const fallbackTa = Number(r.ta_rate || 0);
-      const ledger = await partnerPayLedger(r.id, month, fallbackWage, fallbackTa);
+      const ledger = ledgers.get(Number(r.id)) || {
+        earnedMonth: 0,
+        earnedPrior: 0,
+        paidMonth: 0,
+        paidPrior: 0,
+        paidAll: 0,
+        carryForward: 0,
+        due: 0,
+        paidBreakdown: [],
+        payments: [],
+        rate: fallbackWage,
+        taRate: fallbackTa
+      };
       const wage = Number(ledger.rate != null ? ledger.rate : fallbackWage);
       const taRate = Number(ledger.taRate != null ? ledger.taRate : fallbackTa);
       const gross = roundMoney(ledger.earnedMonth != null ? ledger.earnedMonth : presentDays * wage + taDays * taRate);
