@@ -22,25 +22,26 @@ router.get('/', requireAuth, requireRole('admin', 'manager'), async (_req, res) 
   res.json({ payments: rows });
 });
 
-router.post('/', requireAuth, async (req, res) => {
+// Manual cash/UPI receipts are staff actions. Customers must use the verified
+// gateway flow; otherwise any signed-in customer could mark their own balance paid.
+router.post('/', requireAuth, requireRole('admin', 'manager'), async (req, res) => {
   try {
     const { entityType, entityId, amount, method, reference, notes } = req.body || {};
     if (!['quotation', 'order'].includes(entityType)) {
       return res.status(400).json({ error: 'entityType must be quotation or order' });
     }
     const amt = Number(amount);
-    if (!(amt > 0)) return res.status(400).json({ error: 'amount must be > 0' });
+    const id = Number(entityId);
+    if (!(amt > 0) || !Number.isFinite(amt) || !Number.isSafeInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Valid entityId and amount are required' });
+    }
 
     if (entityType === 'quotation') {
-      const quote = await db.prepare('SELECT * FROM quotations WHERE id = ?').get(entityId);
+      const quote = await db.prepare('SELECT * FROM quotations WHERE id = ?').get(id);
       if (!quote) return res.status(404).json({ error: 'Quotation not found' });
-      if (req.user.role === 'customer') {
-        const user = await db.prepare('SELECT client_id FROM users WHERE id = ?').get(req.user.id);
-        if (quote.client_id !== user?.client_id) return res.status(403).json({ error: 'Not allowed' });
-      } else if (!['admin', 'manager'].includes(req.user.role)) {
-        return res.status(403).json({ error: 'Not allowed' });
+      if (amt > Math.max(0, Number(quote.amount) - Number(quote.amount_paid || 0)) + 0.005) {
+        return res.status(400).json({ error: 'Payment exceeds the outstanding balance' });
       }
-
       const paid = Math.round((Number(quote.amount_paid || 0) + amt) * 100) / 100;
       const result = await db
         .prepare(
@@ -61,13 +62,10 @@ router.post('/', requireAuth, async (req, res) => {
     }
 
     // order
-    if (!['admin', 'manager', 'customer'].includes(req.user.role)) {
-      return res.status(403).json({ error: 'Not allowed' });
-    }
-    const order = await db.prepare('SELECT * FROM orders WHERE id = ?').get(entityId);
+    const order = await db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
     if (!order) return res.status(404).json({ error: 'Order not found' });
-    if (req.user.role === 'customer' && order.customer_user_id !== req.user.id) {
-      return res.status(403).json({ error: 'Not allowed' });
+    if (amt > Math.max(0, Number(order.amount) - Number(order.amount_paid || 0)) + 0.005) {
+      return res.status(400).json({ error: 'Payment exceeds the outstanding balance' });
     }
 
     const paid = Math.round((Number(order.amount_paid || 0) + amt) * 100) / 100;

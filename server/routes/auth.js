@@ -7,6 +7,35 @@ const { issueOtp, verifyOtp } = require('../lib/otp');
 const { normalizeIndianMobile } = require('../lib/combirds-sms');
 
 const router = express.Router();
+const loginFailures = new Map();
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_FAILURES = 8;
+
+function loginClientKey(req) {
+  return String(req.ip || req.socket?.remoteAddress || 'unknown').slice(0, 128);
+}
+
+function getLoginFailureState(key, now = Date.now()) {
+  const state = loginFailures.get(key);
+  if (!state || now - state.startedAt >= LOGIN_WINDOW_MS) {
+    loginFailures.delete(key);
+    return null;
+  }
+  return state;
+}
+
+function recordLoginFailure(key, now = Date.now()) {
+  const state = getLoginFailureState(key, now) || { startedAt: now, count: 0 };
+  state.count += 1;
+  loginFailures.set(key, state);
+  if (loginFailures.size > 1000) {
+    for (const [candidate, entry] of loginFailures) {
+      if (now - entry.startedAt >= LOGIN_WINDOW_MS) loginFailures.delete(candidate);
+    }
+    while (loginFailures.size > 1000) loginFailures.delete(loginFailures.keys().next().value);
+  }
+  return state;
+}
 
 function publicUser(user) {
   return {
@@ -147,12 +176,24 @@ router.post('/login', async (req, res) => {
   if (!login || (!password && !pin)) {
     return res.status(400).json({ error: 'Email/phone and password or PIN are required' });
   }
+  // Include the account identifier because multiple customers may share one proxy IP.
+  const clientKey = `${loginClientKey(req)}:${String(login).trim().toLowerCase().slice(0, 200)}`;
+  const failureState = getLoginFailureState(clientKey);
+  if (failureState?.count >= LOGIN_MAX_FAILURES) {
+    const retryAfter = Math.max(1, Math.ceil((LOGIN_WINDOW_MS - (Date.now() - failureState.startedAt)) / 1000));
+    res.set('Retry-After', String(retryAfter));
+    return res.status(429).json({ error: 'Too many sign-in attempts. Try again later.' });
+  }
 
   const auth = await authenticateCredentials(login, password, pin);
-  if (auth.error) return res.status(401).json({ error: auth.error });
+  if (auth.error) {
+    recordLoginFailure(clientKey);
+    return res.status(401).json({ error: auth.error });
+  }
 
   const roleErr = assertExpectedRole(auth.user, expectedRole);
   if (roleErr) return res.status(403).json({ error: roleErr });
+  loginFailures.delete(clientKey);
 
   // Password/PIN path: sign in directly (OTP is a separate optional method)
   const token = signToken(auth.user);

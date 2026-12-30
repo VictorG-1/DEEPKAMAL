@@ -13,7 +13,9 @@ const { combirdsConfigured } = require('../server/lib/combirds-sms');
   }
 
   add('DATABASE_URL', Boolean(env.DATABASE_URL), env.DATABASE_URL ? 'set (:' + (env.DATABASE_URL.includes(':6543') ? '6543 ok' : 'check port') + ')' : 'missing');
-  add('JWT_SECRET', Boolean(env.JWT_SECRET), env.JWT_SECRET ? 'set' : 'missing');
+  const jwtSecret = String(env.JWT_SECRET || '');
+  const validJwtSecret = jwtSecret.length >= 32 && !/change[-_ ]?me|default|dev-secret/i.test(jwtSecret);
+  add('JWT_SECRET', validJwtSecret, validJwtSecret ? 'strong-length configured' : 'missing, placeholder, or too short');
   add('COMBIRDS_API_KEY', Boolean(env.COMBIRDS_API_KEY), combirdsConfigured() ? 'local SMS ready' : 'not in this .env');
 
   try {
@@ -24,13 +26,13 @@ const { combirdsConfigured } = require('../server/lib/combirds-sms');
   }
 
   try {
-    const owner = await db.prepare(`SELECT email, phone, role FROM users WHERE email = 'owner@deepkamal.in'`).get();
-    add('owner account', Boolean(owner && owner.phone && String(owner.phone).length === 10), owner || 'missing');
+    const owner = await db.prepare(`SELECT id, phone, role FROM users WHERE email = 'owner@deepkamal.in'`).get();
+    add('owner account', Boolean(owner && owner.role === 'admin' && owner.phone && String(owner.phone).length === 10), owner ? 'configured' : 'missing');
   } catch (e) {
     add('owner account', false, e.message);
   }
 
-  for (const table of ['otp_codes', 'ticket_crew']) {
+  for (const table of ['otp_codes', 'ticket_crew', 'partner_wage_rates', 'partner_wage_payments']) {
     try {
       const row = await db.prepare(`SELECT to_regclass('public.${table}') AS t`).get();
       add(table, Boolean(row?.t), row?.t || 'missing');
@@ -38,11 +40,6 @@ const { combirdsConfigured } = require('../server/lib/combirds-sms');
       add(table, false, e.message);
     }
   }
-
-  // Login challenge smoke (no HTTP server) — password check only
-  const bcrypt = require('bcryptjs');
-  const user = await db.prepare(`SELECT * FROM users WHERE email = 'owner@deepkamal.in'`).get();
-  add('owner password', user && bcrypt.compareSync('DeepKamal@1', user.password_hash), 'DeepKamal@1');
 
   console.log(JSON.stringify(out, null, 2));
   process.exit(out.ok ? 0 : 1);

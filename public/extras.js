@@ -1,4 +1,18 @@
 /** Extra screens: inventory, works, banks, feedback, customer quotes, payments */
+function loadRazorpayCheckout() {
+  if (window.Razorpay) return Promise.resolve();
+  if (window.__dkRazorpayCheckoutPromise) return window.__dkRazorpayCheckoutPromise;
+  window.__dkRazorpayCheckoutPromise = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+    script.async = true;
+    script.onload = () => (window.Razorpay ? resolve() : reject(new Error('Payment checkout did not load.')));
+    script.onerror = () => reject(new Error('Could not load Razorpay checkout. Check your connection and try again.'));
+    document.head.appendChild(script);
+  });
+  return window.__dkRazorpayCheckoutPromise;
+}
+
 window.DKExtras = {
   renderInventory() {
     document.getElementById('eyebrow').textContent = 'Stores';
@@ -500,10 +514,33 @@ window.DKExtras = {
           entityId: q.id,
           amount
         });
-        await API.post('/razorpay/confirm', { paymentId: order.paymentId, razorpayPaymentId: order.orderId });
-        toast(order.demo ? `Demo Razorpay paid ${money(amount)}` : `Razorpay paid ${money(amount)}`);
-        state.quoteDetail = (await API.get(`/quotations/${q.id}`)).quotation;
-        render();
+        await loadRazorpayCheckout();
+        const checkout = new window.Razorpay({
+          key: order.keyId,
+          amount: order.amount,
+          currency: order.currency || 'INR',
+          name: 'DeepKamal Electrical & Fire Safety',
+          description: `Quotation ${q.code || ''}`,
+          order_id: order.orderId,
+          handler: async (response) => {
+            try {
+              await API.post('/razorpay/confirm', {
+                paymentId: order.paymentId,
+                razorpayPaymentId: response.razorpay_payment_id,
+                razorpayOrderId: response.razorpay_order_id,
+                razorpaySignature: response.razorpay_signature
+              });
+              toast(`Payment of ${money(amount)} verified`);
+              state.quoteDetail = (await API.get(`/quotations/${q.id}`)).quotation;
+              render();
+            } catch (err) {
+              toast(err.message || 'Could not verify payment');
+            }
+          },
+          theme: { color: '#ef4b2b' }
+        });
+        checkout.on('payment.failed', () => toast('Payment was not completed. Please retry or contact DeepKamal.'));
+        checkout.open();
       } catch (err) {
         toast(err.message);
       }

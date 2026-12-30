@@ -495,8 +495,11 @@ router.post('/:id/status', requireAuth, requireRole('admin', 'manager', 'resourc
     return res.status(400).json({ error: `Status must be one of: ${STATUSES.join(', ')}` });
   }
 
-  if (req.user.role === 'resource' && ticket.assigned_user_id !== req.user.id) {
+  if (req.user.role === 'resource' && String(ticket.assigned_user_id) !== String(req.user.id)) {
     return res.status(403).json({ error: 'This job is not assigned to you' });
+  }
+  if (req.user.role !== 'admin') {
+    return res.status(400).json({ error: 'Upload a completion photo to close this job.' });
   }
 
   if (['On the way', 'In progress'].includes(status) && !ticket.start_verified_at && req.user.role === 'resource') {

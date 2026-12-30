@@ -9,7 +9,7 @@ function hashCode(code) {
 }
 
 function generateCode() {
-  return String(Math.floor(100000 + Math.random() * 900000));
+  return String(crypto.randomInt(100000, 1000000));
 }
 
 function expiresInMinutes(mins = 10) {
@@ -44,6 +44,19 @@ async function issueOtp({
     throw new Error('Notification sender is unavailable');
   }
 
+  const normalizedTarget = String(target).trim().toLowerCase();
+  const recent = await db
+    .prepare(`SELECT created_at FROM otp_codes WHERE purpose = ? AND target = ? ORDER BY id DESC LIMIT 5`)
+    .all(purpose, normalizedTarget);
+  const now = Date.now();
+  const recentTimes = recent.map((row) => new Date(row.created_at).getTime()).filter(Number.isFinite);
+  if (recentTimes[0] && now - recentTimes[0] < 60_000) {
+    throw new Error('Please wait one minute before requesting another code.');
+  }
+  if (recentTimes.filter((time) => now - time < 60 * 60_000).length >= 5) {
+    throw new Error('Too many codes requested. Please try again in an hour.');
+  }
+
   const code = generateCode();
   const expiresAt = expiresInMinutes(10);
   const result = await db
@@ -53,7 +66,7 @@ async function issueOtp({
     )
     .run(
       purpose,
-      String(target).trim().toLowerCase(),
+      normalizedTarget,
       hashCode(code),
       entityType,
       entityId,

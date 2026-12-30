@@ -141,7 +141,6 @@ function applyI18n(root = document) {
   DKI18n.applyDom(root);
 }
 
-const PASSWORD = 'DeepKamal@1';
 const state = {
   view: 'home',
   navHistory: [],
@@ -463,6 +462,12 @@ async function ensureViewData(view) {
     }
     if (view === 'quotations' || String(view).startsWith('quote')) {
       tasks.push(API.get('/quotations').then((d) => (state.quotations = d.quotations || [])).catch(() => {}));
+      if (role === 'customer') {
+        tasks.push(API.get('/razorpay/status').then((d) => (state.razorpay = d)).catch(() => (state.razorpay = { enabled: false })));
+      }
+      if ((role === 'admin' || role === 'manager') && !state.clients?.length) {
+        tasks.push(API.get('/clients').then((d) => (state.clients = d.clients || [])).catch(() => {}));
+      }
       if (!state.materials?.length) {
         tasks.push(
           API.get('/materials')
@@ -820,19 +825,11 @@ async function doLoginWithOtp(login) {
   }
 }
 
-function isLocalHost() {
-  const h = location.hostname;
-  return h === 'localhost' || h === '127.0.0.1' || h === '0.0.0.0' || h === '::1';
-}
-
 const AUTH_ROLES = {
   admin: {
     label: 'Owner',
     title: 'Owner sign in',
     sub: 'Sign in with <strong>password</strong> or <strong>SMS OTP</strong> (email or mobile).',
-    demoEmail: 'owner@deepkamal.in',
-    demoPass: 'DeepKamal@1',
-    demoHint: 'owner@deepkamal.in · 9320581271',
     canRegister: false,
     passwordLabel: 'Password'
   },
@@ -840,9 +837,6 @@ const AUTH_ROLES = {
     label: 'Manager',
     title: 'Manager sign in',
     sub: 'Sign in with <strong>password</strong> or <strong>SMS OTP</strong>.',
-    demoEmail: 'manager@deepkamal.in',
-    demoPass: 'DeepKamal@1',
-    demoHint: 'manager@deepkamal.in',
     canRegister: false,
     passwordLabel: 'Password'
   },
@@ -850,9 +844,6 @@ const AUTH_ROLES = {
     label: 'Partner',
     title: 'Partner sign in',
     sub: 'Sign in with <strong>password/PIN</strong> or <strong>SMS OTP</strong>.',
-    demoEmail: 'partner@deepkamal.in',
-    demoPass: 'DeepKamal@1',
-    demoHint: 'partner@deepkamal.in',
     canRegister: true,
     registerStep: 'register-partner',
     passwordLabel: 'Password / PIN'
@@ -861,9 +852,6 @@ const AUTH_ROLES = {
     label: 'Customer',
     title: 'Customer sign in',
     sub: 'Sign in with <strong>password</strong> or <strong>SMS OTP</strong>.',
-    demoEmail: 'customer@deepkamal.in',
-    demoPass: 'DeepKamal@1',
-    demoHint: 'customer@deepkamal.in',
     canRegister: true,
     registerStep: 'register-customer',
     passwordLabel: 'Password'
@@ -909,9 +897,6 @@ function syncSignInStep() {
   const sub = document.getElementById('signInSub');
   const passCaption = document.getElementById('loginPasswordCaption');
   const regSwitch = document.getElementById('registerSwitch');
-  const demoBtn = document.getElementById('demoLoginBtn');
-  const demoLabel = document.getElementById('demoLoginLabel');
-  const demoHint = document.getElementById('demoLoginHint');
   const email = document.getElementById('loginEmail');
   const password = document.getElementById('loginPassword');
   const err = document.getElementById('loginError');
@@ -932,16 +917,6 @@ function syncSignInStep() {
         : authUi.role === 'resource'
           ? 'partnerSignInSub'
           : 'customerSignInSub';
-  const roleLabel =
-    authUi.role === 'admin'
-      ? t('owner', 'Owner')
-      : authUi.role === 'manager'
-        ? t('manager', 'Manager')
-        : authUi.role === 'resource'
-          ? t('partner', 'Partner')
-          : t('customer', 'Customer');
-
-  const showDemo = isLocalHost();
   if (title) title.textContent = t(titleKey, cfg.title);
   if (sub) sub.innerHTML = t(subKey, cfg.sub);
   if (passCaption) {
@@ -949,15 +924,8 @@ function syncSignInStep() {
       authUi.role === 'resource' ? t('passwordOrPin', cfg.passwordLabel) : t('password', cfg.passwordLabel);
   }
   if (regSwitch) regSwitch.hidden = !cfg.canRegister;
-  if (demoBtn) {
-    demoBtn.hidden = !showDemo;
-    demoBtn.dataset.email = cfg.demoEmail;
-    demoBtn.dataset.pass = cfg.demoPass;
-  }
-  if (demoLabel) demoLabel.textContent = `${t('tryDemo', 'Try demo')} · ${roleLabel}`;
-  if (demoHint) demoHint.textContent = cfg.demoHint;
-  if (email && !email.value) email.value = showDemo ? cfg.demoEmail : '';
-  if (password && !password.value) password.value = showDemo ? cfg.demoPass : '';
+  if (email && !email.value) email.value = '';
+  if (password && !password.value) password.value = '';
   if (err) err.textContent = '';
   setAuthMethod(authUi.method || 'password');
 }
@@ -967,9 +935,8 @@ function openSignIn(role) {
   const email = document.getElementById('loginEmail');
   const password = document.getElementById('loginPassword');
   const cfg = AUTH_ROLES[authUi.role];
-  const showDemo = isLocalHost();
-  if (email) email.value = showDemo ? cfg.demoEmail : '';
-  if (password) password.value = showDemo ? cfg.demoPass : '';
+  if (email) email.value = '';
+  if (password) password.value = '';
   applyPortalChrome(authUi.role);
   showAuthStep('sign-in');
 }
@@ -1247,25 +1214,6 @@ document.querySelectorAll('[data-auth-back]').forEach((btn) => {
 });
 
 document.getElementById('goRegisterBtn')?.addEventListener('click', () => openRegisterForRole());
-
-document.getElementById('demoLoginBtn')?.addEventListener('click', async (e) => {
-  const btn = e.currentTarget;
-  const errorEl = document.getElementById('loginError');
-  if (errorEl) errorEl.textContent = '';
-  btn.classList.add('loading');
-  try {
-    await doLogin(btn.dataset.email, btn.dataset.pass || PASSWORD);
-  } catch (err) {
-    showLoginOnly();
-    showAuthStep('sign-in');
-    const msg = err.message || 'Login failed';
-    if (errorEl) errorEl.textContent = msg;
-    else toast(msg);
-    checkDb();
-  } finally {
-    btn.classList.remove('loading');
-  }
-});
 
 document.querySelectorAll('[data-auth-method]').forEach((btn) => {
   btn.onclick = () => setAuthMethod(btn.dataset.authMethod);
@@ -2588,8 +2536,9 @@ function renderQuotations() {
       <button class="btn-secondary" type="button" id="cancelQuote">Back</button>
       ${canUpload ? `<button class="btn-primary" type="button" id="uploadQuoteFileBtn">Upload file</button>` : ''}
       <button class="btn-secondary" type="button" id="printQuote">Print</button>
-      ${!isCustomer ? `<button class="btn-secondary" type="button" id="payQuote">Record payment</button>` : `<button class="btn-primary" type="button" id="payQuote">Pay advance</button>`}
-      <button class="btn-secondary" type="button" id="razorPay">Razorpay / UPI</button>
+      ${!isCustomer ? `<button class="btn-secondary" type="button" id="payQuote">Record payment</button>` : ''}
+      ${isCustomer && state.razorpay?.enabled ? `<button class="btn-primary" type="button" id="razorPay">Pay online</button>` : ''}
+      ${isCustomer && !state.razorpay?.enabled ? `<span class="muted small">Online payments are unavailable right now. Contact DeepKamal to arrange payment.</span>` : ''}
       <button class="btn-secondary" type="button" id="printGstQuote">Share link / PDF</button>
       ${!isCustomer ? `<button class="btn-secondary" type="button" id="makeInvoice">Make invoice</button>` : ''}
       ${!isCustomer ? `<button class="btn-primary" type="button" id="makeRaInvoice">RA / milestone bill</button>` : ''}
@@ -2883,9 +2832,9 @@ function renderQuoteBuilder() {
           <label>Search customer
             <input id="qm-clientSearch" type="search" placeholder="Type client name / phone / location…" value="${esc(state.clientSearch || '')}" />
           </label>
-          <label>Client
+          <label>Customer
             <select id="qm-clientId">
-              <option value="">Select client</option>
+              <option value="">Select customer</option>
               ${state.clients
                 .filter((c) => {
                   const q = String(state.clientSearch || '')
@@ -2912,6 +2861,7 @@ function renderQuoteBuilder() {
                 .join('')}
             </select>
           </label>
+          <div class="full" style="margin-top:-8px"><button class="btn-secondary" type="button" id="qm-addClient">+ Add customer</button></div>
           <label>Title / project<input id="qm-title" value="${esc(m.title)}" placeholder="e.g. Electrical points – Floor 2" /></label>
           <label>Contact person<input id="qm-contactName" value="${esc(m.contactName)}" /></label>
           <label>Phone<input id="qm-contactPhone" value="${esc(m.contactPhone)}" /></label>
@@ -4279,7 +4229,7 @@ function bindScreen() {
     state.quoteLineSearch = '';
     state.quoteEditId = null;
     state.quoteMeta = defaultQuoteMeta();
-    if (state.clients[0]) applyClientToMeta(state.clients[0].id);
+    state.clientSearch = '';
     state.materialCategory = 'all';
     state.materialQuery = '';
     goView('quote-new');
@@ -4524,6 +4474,7 @@ function bindScreen() {
       input.setSelectionRange(keep.length, keep.length);
     }
   });
+  document.getElementById('qm-addClient')?.addEventListener('click', () => addClient({ selectForQuote: true }));
   document.querySelectorAll('[data-line-desc]').forEach((input) => {
     input.onchange = () => {
       state.quoteLines[Number(input.dataset.lineDesc)].description = input.value;
@@ -5178,6 +5129,34 @@ async function startJobWithOtp(ticketId) {
   }
 }
 
+async function compressEvidencePhoto(file, maxBytes = 2_400_000) {
+  if (!file || file.size <= maxBytes) return file;
+  if (!window.createImageBitmap) throw new Error('This photo is too large. Choose an image under 2.5 MB.');
+  const bitmap = await createImageBitmap(file);
+  try {
+    let scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+    for (let resize = 0; resize < 4; resize += 1) {
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const context = canvas.getContext('2d', { alpha: false });
+      if (!context) throw new Error('Could not prepare the site photo.');
+      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      for (const quality of [0.86, 0.78, 0.7, 0.62, 0.54]) {
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
+        if (blob && blob.size <= maxBytes) {
+          const name = String(file.name || 'site-photo').replace(/\.[^.]+$/, '') + '.jpg';
+          return new File([blob], name, { type: 'image/jpeg', lastModified: Date.now() });
+        }
+      }
+      scale *= 0.78;
+    }
+  } finally {
+    bitmap.close?.();
+  }
+  throw new Error('Could not reduce this image below 2.5 MB. Choose a smaller photo.');
+}
+
 async function completeJob(ticketId) {
   const ticket = state.tickets.find((t) => t.id === ticketId) || state.dashboard?.resource?.activeJobs?.find((j) => j.id === ticketId);
   let otpHint = '';
@@ -5231,11 +5210,18 @@ async function completeJob(ticketId) {
       latitude: geo.latitude,
       longitude: geo.longitude
     };
+    if ((!photo || !photo.size) && API.user.role !== 'admin') {
+      return toast('Upload a completion photo before closing this job.');
+    }
     try {
-      await API.post(`/tickets/${ticketId}/otp/complete/verify`, { code: fd.get('otp') });
+      if (e.target.dataset.otpVerified !== '1') {
+        await API.post(`/tickets/${ticketId}/otp/complete/verify`, { code: fd.get('otp') });
+        e.target.dataset.otpVerified = '1';
+      }
       if (photo && photo.size) {
+        const uploadPhoto = await compressEvidencePhoto(photo);
         const form = new FormData();
-        form.append('photo', photo);
+        form.append('photo', uploadPhoto);
         form.append('ticketId', String(ticketId));
         form.append('notes', payload.notes);
         form.append('complete', 'true');
@@ -5253,13 +5239,9 @@ async function completeJob(ticketId) {
       await loadAll();
       render();
     } catch (err) {
-      if (window.DKOffline) {
-        DKOffline.enqueue('evidence', payload);
-        closeSheet();
-        toast('Network failed — queued offline');
-      } else {
-        toast(err.message);
-      }
+      toast(err.status === 0
+        ? 'Could not upload completion evidence. Your job was not closed; reconnect and retry.'
+        : err.message || 'Could not complete the job. Please retry.');
     }
   };
 }
@@ -5683,7 +5665,7 @@ if (!window.__dkKeysBound) {
   });
 }
 
-function addClient() {
+function addClient({ selectForQuote = false } = {}) {
   openSheet(`
     <h2>Add client</h2>
     <form id="clientForm">
@@ -5716,8 +5698,12 @@ function addClient() {
     toast('Client saved');
     if (data?.client) {
       state.clients = [data.client, ...state.clients.filter((c) => String(c.id) !== String(data.client.id))];
+      if (selectForQuote && state.view === 'quote-new') applyClientToMeta(data.client.id);
     } else {
       await loadAll();
+      if (selectForQuote && state.view === 'quote-new' && state.clients[0]) {
+        applyClientToMeta(state.clients[0].id);
+      }
     }
     render();
   };

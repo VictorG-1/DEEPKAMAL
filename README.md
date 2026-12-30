@@ -24,6 +24,8 @@ Then open **only**:
 
 Do **not** use VS Code Live Server or open `index.html` as a file — that has no database/API.
 
+For a new local SQLite database, set a private `LOCAL_SEED_PASSWORD` in `.env` before the first start. If `DATABASE_URL` points to PostgreSQL/Supabase, automatic seeding is skipped unless you explicitly opt in with `ALLOW_REMOTE_SEED=1`.
+
 ### Dev mode (auto-reload)
 
 ```powershell
@@ -32,16 +34,7 @@ npm run dev
 
 ## Logins
 
-Password for all: **`DeepKamal@1`**
-
-| Role | Email |
-|------|-------|
-| Owner | `owner@deepkamal.in` |
-| Manager | `manager@deepkamal.in` |
-| Partner | `partner@deepkamal.in` |
-| Customer | `customer@deepkamal.in` |
-
-Tap the role buttons on the login screen for one-click sign-in.
+There are no shared demo credentials. Set `LOCAL_SEED_PASSWORD` before first-time local SQLite bootstrap, then sign in with the owner email and password you configured. Managers, partners, and customers should use their individually provisioned credentials. Do not run a seed against a remote Postgres database unless you intentionally set `ALLOW_REMOTE_SEED=1`.
 
 ## What works
 

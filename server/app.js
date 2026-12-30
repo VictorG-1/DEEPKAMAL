@@ -41,6 +41,14 @@ const printRoutes = require('./routes/print');
 const { status: supabaseStatus } = require('./lib/supabase');
 
 const app = express();
+app.disable('x-powered-by');
+app.use((req, res, next) => {
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.set('X-Frame-Options', 'DENY');
+  res.set('Permissions-Policy', 'camera=(self), geolocation=(self), microphone=()');
+  next();
+});
 
 // Express 4: catch async route rejections so one bad query doesn't kill the process
 const Layer = require('express/lib/router/layer');
@@ -190,6 +198,9 @@ app.get('*', (req, res, next) => {
 });
 
 app.use((err, _req, res, _next) => {
+  if (err?.code === 'LIMIT_FILE_SIZE') {
+    return res.status(413).json({ error: 'Site photos must be 2.5 MB or smaller. Compress the image and retry.' });
+  }
   console.error(err);
   res.status(500).json({ error: 'Internal server error' });
 });

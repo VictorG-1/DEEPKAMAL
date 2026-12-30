@@ -3,7 +3,7 @@ const db = require('./db');
 const { toBarcode } = require('./lib/barcode');
 const { starterPinFor, hashPin } = require('./lib/pins');
 
-const PASSWORD = 'DeepKamal@1';
+const PASSWORD = String(process.env.LOCAL_SEED_PASSWORD || '').trim();
 
 function dayOffset(days) {
   const d = new Date();
@@ -29,6 +29,9 @@ async function upsertUser({ email, password, name, role, initials, color, title,
       );
     }
     return existing.id;
+  }
+  if (!password) {
+    throw new Error('Set LOCAL_SEED_PASSWORD before bootstrapping a new local database.');
   }
   const hash = bcrypt.hashSync(password, 10);
   const id = (await db.prepare(`
@@ -399,6 +402,13 @@ async function seed() {
   // Never auto-create sample tickets/clients/demo ops data in production.
   if (process.env.VERCEL || process.env.SKIP_SEED === '1') {
     console.log('Vercel/skip-seed: bootstrap skipped (no sample data)');
+    return;
+  }
+
+  // A local process may still point at the live Supabase DATABASE_URL. Never
+  // bootstrap a PostgreSQL database unless the operator explicitly opts in.
+  if (db.driver === 'postgres' && process.env.ALLOW_REMOTE_SEED !== '1') {
+    console.log('Postgres bootstrap skipped. Set ALLOW_REMOTE_SEED=1 only for an intentional one-time import.');
     return;
   }
 
