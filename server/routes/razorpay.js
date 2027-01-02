@@ -47,10 +47,10 @@ router.get('/status', requireAuth, async (_req, res) => {
   res.json({
     enabled: c.enabled,
     keyId: c.keyId ? c.keyId.slice(0, 8) + '…' : null,
-    mode: c.enabled ? 'live-keys-present' : 'demo',
+    mode: c.enabled ? 'live-keys-present' : 'disabled',
     note: c.enabled
       ? 'Razorpay keys found — orders can be created against Razorpay API.'
-      : 'No RAZORPAY_KEY_ID/SECRET. Demo checkout creates a local pending payment reference.'
+      : 'No RAZORPAY_KEY_ID/SECRET. Online checkout is disabled; no payment will be marked paid.'
   });
 });
 
@@ -127,11 +127,11 @@ router.post('/confirm', requireAuth, async (req, res) => {
   const c = cfg();
   if (!c.enabled) return res.status(503).json({ error: 'Online payments are not configured.' });
   if (pay.method !== 'Razorpay') return res.status(400).json({ error: 'This is not a Razorpay payment.' });
-  if (pay.status === 'Paid') return res.json({ ok: true, status: 'Paid', alreadyProcessed: true });
-  if (pay.status !== 'Pending') return res.status(409).json({ error: 'Payment is not pending.' });
   const entity = await getEntity(pay.entity_type, pay.entity_id);
   if (!entity) return res.status(404).json({ error: 'Payment item not found' });
   if (!(await canAccessEntity(req.user, entity))) return res.status(403).json({ error: 'Not allowed' });
+  if (pay.status === 'Paid') return res.json({ ok: true, status: 'Paid', alreadyProcessed: true });
+  if (pay.status !== 'Pending') return res.status(409).json({ error: 'Payment is not pending.' });
   if (!razorpayPaymentId || !razorpayOrderId || !razorpaySignature || String(razorpayOrderId) !== String(pay.reference)) {
     return res.status(400).json({ error: 'Payment verification details are incomplete or do not match.' });
   }
@@ -161,8 +161,8 @@ router.post('/confirm', requireAuth, async (req, res) => {
       const latest = await tx.prepare('SELECT * FROM payments WHERE id = ?').get(pay.id);
       if (!latest || latest.status !== 'Pending') return;
       const markedPaid = await tx
-        .prepare(`UPDATE payments SET status = 'Paid', reference = ? WHERE id = ? AND status = 'Pending'`)
-        .run(razorpayPaymentId, pay.id);
+        .prepare(`UPDATE payments SET status = 'Paid', reference = ?, notes = ? WHERE id = ? AND status = 'Pending'`)
+        .run(razorpayPaymentId, `Razorpay order ${razorpayOrderId}`, pay.id);
       if (!markedPaid.changes) return;
       const row = await getEntity(pay.entity_type, pay.entity_id);
       if (!row) throw new Error('Payment item not found');
@@ -175,9 +175,20 @@ router.post('/confirm', requireAuth, async (req, res) => {
       } else if (pay.entity_type === 'invoice') {
         await tx.prepare(`UPDATE invoices SET amount_paid = ?, status = ? WHERE id = ?`).run(paid, paid >= Number(row.amount) ? 'Paid' : 'Partial', row.id);
       } else if (pay.entity_type === 'order') {
-        await tx.prepare(`UPDATE orders SET amount_paid = ?, payment_status = ? WHERE id = ?`).run(paid, paid >= Number(row.amount) ? 'Paid' : 'Partial', row.id);
+        const due = Math.max(0, Math.round((Number(row.amount) - paid) * 100) / 100);
+        const paymentStatus = paid >= Number(row.amount) ? 'Paid' : paid >= Number(row.advance_due || 0) ? 'AdvancePaid' : 'AdvanceDue';
+        await tx.prepare(
+          `UPDATE orders SET amount_paid = ?, payment_status = ?, balance_due = ?,
+             advance_paid_at = CASE WHEN ? >= advance_due THEN COALESCE(advance_paid_at, CURRENT_TIMESTAMP) ELSE advance_paid_at END,
+             completion_paid_at = CASE WHEN ? >= amount THEN COALESCE(completion_paid_at, CURRENT_TIMESTAMP) ELSE completion_paid_at END
+           WHERE id = ?`
+        ).run(paid, paymentStatus, due, paid, paid, row.id);
       }
+      await tx.prepare(`INSERT INTO activity_log (user_id, message, entity_type, entity_id) VALUES (?, ?, 'payment', ?)`)
+        .run(req.user.id, `${req.user.name} verified online payment ₹${Number(latest.amount).toFixed(2)} on ${pay.entity_type} ${pay.entity_id}`, pay.id);
     });
+    const finalPayment = await db.prepare('SELECT status FROM payments WHERE id = ?').get(pay.id);
+    if (finalPayment?.status !== 'Paid') return res.status(409).json({ error: 'Payment was not committed. Retry verification.' });
     res.json({ ok: true, status: 'Paid' });
   } catch (err) {
     console.error('Razorpay verification failed:', err.message || err);

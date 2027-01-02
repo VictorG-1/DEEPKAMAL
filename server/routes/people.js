@@ -203,7 +203,7 @@ router.patch('/:id/payroll', requireAuth, requireRole('admin', 'manager'), async
       await setMonthWage(user.id, month, { dailyWage, taRate });
     }
   } catch (err) {
-    return res.status(400).json({ error: err.message || 'Could not save month wage' });
+    return res.status(err.code === 'PAYROLL_SCHEMA_MISSING' ? 503 : 400).json({ error: err.message || 'Could not save month wage' });
   }
   await db
     .prepare(

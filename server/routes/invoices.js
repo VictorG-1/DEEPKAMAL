@@ -374,24 +374,22 @@ router.post('/:id/credit-note', requireAuth, requireRole('admin', 'manager'), as
   }
 });
 
-router.post('/:id/pay', requireAuth, requireRole('admin', 'manager', 'customer'), async (req, res) => {
+router.post('/:id/pay', requireAuth, requireRole('admin', 'manager'), async (req, res) => {
   const inv = await db.prepare('SELECT * FROM invoices WHERE id = ?').get(req.params.id);
   if (!inv) return res.status(404).json({ error: 'Invoice not found' });
-  if (req.user.role === 'customer') {
-    const user = await db.prepare('SELECT client_id FROM users WHERE id = ?').get(req.user.id);
-    if (inv.client_id !== user?.client_id) return res.status(403).json({ error: 'Not allowed' });
-  }
-  const amount = Number(req.body?.amount);
-  if (!(amount > 0)) return res.status(400).json({ error: 'amount required' });
+  const amount = Math.round(Number(req.body?.amount) * 100) / 100;
+  const due = Math.max(0, Number(inv.amount || 0) - Number(inv.amount_paid || 0));
+  if (!(amount > 0) || !Number.isFinite(amount)) return res.status(400).json({ error: 'Valid amount required' });
+  if (amount > due + 0.005) return res.status(400).json({ error: 'Payment exceeds the invoice balance' });
   const paid = Math.round((Number(inv.amount_paid || 0) + amount) * 100) / 100;
   const status = paid >= Number(inv.amount) ? 'Paid' : 'Partial';
-  await db.prepare(`UPDATE invoices SET amount_paid = ?, status = ? WHERE id = ?`).run(paid, status, inv.id);
-  await db
-    .prepare(
+  await db.transaction(async (tx) => {
+    await tx.prepare(`UPDATE invoices SET amount_paid = ?, status = ? WHERE id = ?`).run(paid, status, inv.id);
+    await tx.prepare(
       `INSERT INTO payments (entity_type, entity_id, amount, method, status, reference, created_by)
        VALUES ('invoice', ?, ?, ?, 'Paid', ?, ?)`
-    )
-    .run(inv.id, amount, req.body?.method || 'UPI', req.body?.reference || null, req.user.id);
+    ).run(inv.id, amount, req.body?.method || 'UPI', req.body?.reference || null, req.user.id);
+  });
   res.json({ ok: true, amountPaid: paid, status, balance: Math.max(0, Number(inv.amount) - paid) });
 });
 

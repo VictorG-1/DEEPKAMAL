@@ -60,7 +60,9 @@ function isoDate(v) {
 
 function validMonth(ym) {
   const s = String(ym || '').trim().slice(0, 7);
-  return /^\d{4}-\d{2}$/.test(s) ? s : null;
+  if (!/^\d{4}-\d{2}$/.test(s)) return null;
+  const month = Number(s.slice(5, 7));
+  return month >= 1 && month <= 12 ? s : null;
 }
 
 function roundMoney(n) {
@@ -128,9 +130,13 @@ async function ensurePayrollTables() {
 
 async function loadRateRows(userId) {
   await ensurePayrollTables();
-  return db
-    .prepare(`SELECT month, daily_wage, ta_rate FROM partner_wage_rates WHERE user_id = ? ORDER BY month`)
-    .all(userId);
+  try {
+    return await db
+      .prepare(`SELECT month, daily_wage, ta_rate FROM partner_wage_rates WHERE user_id = ? ORDER BY month`)
+      .all(userId);
+  } catch (error) {
+    throw payrollSchemaError(error);
+  }
 }
 
 function pickRate(rows, month, fallbackWage, fallbackTa) {
@@ -139,12 +145,6 @@ function pickRate(rows, month, fallbackWage, fallbackTa) {
   const list = rows || [];
   if (!list.length) return { dailyWage, taRate };
   const ym = String(month || '');
-  if (ym && ym < String(list[0].month)) {
-    return {
-      dailyWage: Number(list[0].daily_wage) || 0,
-      taRate: Number(list[0].ta_rate) || 0
-    };
-  }
   for (const r of list) {
     if (String(r.month) <= ym) {
       dailyWage = Number(r.daily_wage) || 0;
@@ -158,21 +158,42 @@ function pickRate(rows, month, fallbackWage, fallbackTa) {
 
 async function loadAllRateRows() {
   await ensurePayrollTables();
-  return db
-    .prepare(`SELECT user_id, month, daily_wage, ta_rate FROM partner_wage_rates ORDER BY user_id, month`)
-    .all();
+  try {
+    return await db
+      .prepare(`SELECT user_id, month, daily_wage, ta_rate FROM partner_wage_rates ORDER BY user_id, month`)
+      .all();
+  } catch (error) {
+    throw payrollSchemaError(error);
+  }
+}
+
+function payrollSchemaError(error) {
+  const message = String(error?.message || '');
+  if (error?.code === '42P01' || /no such table|relation .* does not exist/i.test(message)) {
+    const missing = new Error('Monthly wage history is not installed. Apply Supabase migration 014_month_wage_payments.sql, then retry.');
+    missing.code = 'PAYROLL_SCHEMA_MISSING';
+    missing.cause = error;
+    return missing;
+  }
+  return error;
 }
 
 async function setMonthWage(userId, month, { dailyWage, taRate } = {}) {
   await ensurePayrollTables();
-  const ym = validMonth(month) || todayIso().slice(0, 7);
+  const ym = validMonth(month);
+  if (!ym) throw new Error('Choose a valid wage month.');
   const user = await db.prepare('SELECT id, daily_wage, ta_rate, created_at FROM users WHERE id = ?').get(userId);
   if (!user) return null;
 
   const oldWage = Number(user.daily_wage || 0);
   const oldTa = Number(user.ta_rate || 0);
-  const nextWage = dailyWage != null && dailyWage !== '' ? Number(dailyWage) : oldWage;
-  const nextTa = taRate != null && taRate !== '' ? Number(taRate) : oldTa;
+  const existingRates = await loadRateRows(userId);
+  // If only wage (or TA) is changed, retain the other value effective for this
+  // exact month instead of borrowing the user's current/global default. This is
+  // important when entering past months after a later increment was saved.
+  const effective = pickRate(existingRates, ym, oldWage, oldTa);
+  const nextWage = dailyWage != null && dailyWage !== '' ? Number(dailyWage) : effective.dailyWage;
+  const nextTa = taRate != null && taRate !== '' ? Number(taRate) : effective.taRate;
   if (!Number.isFinite(nextWage) || nextWage < 0) throw new Error('Daily wage must be a number');
   if (!Number.isFinite(nextTa) || nextTa < 0) throw new Error('TA rate must be a number');
 
@@ -180,8 +201,7 @@ async function setMonthWage(userId, month, { dailyWage, taRate } = {}) {
   const appliesAsCurrent = ym >= currentYm;
   const wageChanged = nextWage !== oldWage || nextTa !== oldTa;
   if (appliesAsCurrent && wageChanged) {
-    const existing = await db.prepare(`SELECT month FROM partner_wage_rates WHERE user_id = ?`).all(userId);
-    const hasPrior = (existing || []).some((r) => String(r.month) < ym);
+    const hasPrior = (existingRates || []).some((r) => String(r.month) < ym);
     if (!hasPrior) {
       const firstAtt = await db
         .prepare(`SELECT MIN(CAST(date AS TEXT)) AS d FROM attendance WHERE user_id = ?`)
@@ -244,12 +264,9 @@ async function partnerPayLedgers(users, month) {
       db.prepare(`SELECT id, user_id, pay_date, amount, details FROM partner_wage_payments WHERE user_id IN (${marks}) ORDER BY user_id, pay_date, id`).all(...ids)
     ]);
   } catch (error) {
-    // Attendance and salary claims predate the optional monthly-rate/payment
-    // tables. Keep attendance and wage balances usable until migration 014 is
-    // applied; only suppress the specific missing-table condition.
-    if (error?.code !== '42P01' && !/relation .* does not exist/i.test(error?.message || '')) throw error;
-    rateRows = [];
-    payments = [];
+    // Never silently calculate every historical day at one flat user wage.
+    // That makes month-specific increases appear to save while payroll is wrong.
+    throw payrollSchemaError(error);
   }
 
   const group = (rows) => {

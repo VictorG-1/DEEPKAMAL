@@ -480,7 +480,7 @@ router.post('/wage-rate', requireAuth, requireRole('admin', 'manager'), async (r
     });
     res.json({ ok: true, ...saved });
   } catch (err) {
-    res.status(400).json({ error: err.message || 'Could not save month wage' });
+    res.status(err.code === 'PAYROLL_SCHEMA_MISSING' ? 503 : 400).json({ error: err.message || 'Could not save month wage' });
   }
 });
 

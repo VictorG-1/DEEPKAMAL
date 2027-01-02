@@ -1409,7 +1409,10 @@ async function loadAll(opts = {}) {
         }),
       API.get('/complaints')
         .then((d) => (state.complaints = d.complaints || []))
-        .catch(() => (state.complaints = []))
+        .catch(() => (state.complaints = [])),
+      API.get('/razorpay/status')
+        .then((d) => (state.razorpay = d))
+        .catch(() => (state.razorpay = { enabled: false }))
     );
   }
 
@@ -1643,8 +1646,8 @@ function bookService(service) {
           <option>Tomorrow · Afternoon</option>
         </select>
       </label>
-      <p class="meta">Payment plan: <strong>50% advance now</strong> (${money(Math.round(service.price * 0.5))}) · 50% on work completion.</p>
-      <button class="btn-primary" type="submit" style="width:100%">Pay 50% advance · ${money(Math.round(service.price * 0.5))}</button>
+      <p class="meta">Payment plan: <strong>50% advance</strong> (${money(Math.round(service.price * 0.5))}) · 50% on work completion. The advance is recorded only after gateway verification.</p>
+      <button class="btn-primary" type="submit" style="width:100%">Place booking &amp; pay advance · ${money(Math.round(service.price * 0.5))}</button>
     </form>
   `);
   document.getElementById('bookForm').onsubmit = async (e) => {
@@ -1655,12 +1658,28 @@ function bookService(service) {
         serviceId: service.id,
         address: fd.get('address'),
         slot: fd.get('slot'),
-        payNow: true
+        payNow: false
       });
       closeSheet();
-      toast(`Booked ${data.order.code} · advance ${money(data.order.advanceDue || data.order.amountPaid)}`);
       await loadAll();
       goView('orders');
+      if (state.razorpay?.enabled) {
+        try {
+          await DKExtras.payOnline({
+            entityType: 'order',
+            entityId: data.order.id,
+            amount: data.order.advanceDue,
+            description: `50% advance · ${data.order.code}`
+          });
+          toast(`Advance payment verified for ${data.order.code}`);
+          await loadAll();
+          render();
+        } catch (err) {
+          toast(`Booking ${data.order.code} saved; advance not recorded. ${err.message || 'Retry from My bookings.'}`);
+        }
+      } else {
+        toast(`Booking ${data.order.code} saved; advance ${money(data.order.advanceDue)} is due. Online payment is unavailable.`);
+      }
     } catch (err) {
       toast(err.message);
     }
@@ -1757,7 +1776,17 @@ function renderOrders() {
   }
   return `<div class="panel"><div class="list">${state.orders
     .map(
-      (o) => `<div class="row"><div><strong>${esc(o.service)}</strong><small>${esc(o.code)} · ${esc(o.site)} · ${esc(o.slot || o.bookedAt)}</small></div><div>${badge(o.status)} <strong>${money(o.amount)}</strong></div></div>`
+      (o) => {
+        const advanceDue = Number(o.advanceDue || 0);
+        const amountPaid = Number(o.amountPaid || 0);
+        const advancePending = amountPaid + 0.005 < advanceDue;
+        const balanceDue = Math.max(0, Number(o.balanceDue != null ? o.balanceDue : Number(o.amount || 0) - amountPaid));
+        const canPayAdvance = API.user.role === 'customer' && state.razorpay?.enabled && advancePending;
+        const canPayBalance = API.user.role === 'customer' && state.razorpay?.enabled && !advancePending && String(o.status).toUpperCase() === 'COMPLETED' && balanceDue > 0.005;
+        const canRecordPayment = ['admin', 'manager'].includes(API.user.role) && balanceDue > 0.005;
+        const due = advancePending ? Math.max(0, advanceDue - amountPaid) : balanceDue;
+        return `<div class="row"><div><strong>${esc(o.service)}</strong><small>${esc(o.code)} · ${esc(o.site)} · ${esc(o.slot || o.bookedAt)} · ${badge(o.paymentStatus || 'Payment due')}</small></div><div>${badge(o.status)} <strong>${money(o.amount)}</strong>${canPayAdvance || canPayBalance ? `<button class="btn-primary" type="button" data-order-pay="${o.id}" data-pay-amount="${due}" data-pay-kind="${advancePending ? 'advance' : 'balance'}">Pay ${advancePending ? 'advance' : 'balance'} · ${money(due)}</button>` : canRecordPayment ? `<button class="btn-secondary" type="button" data-order-record="${o.id}">Record payment</button>` : advancePending && API.user.role === 'customer' && !state.razorpay?.enabled ? `<small class="muted">Advance due: ${money(due)} · contact DeepKamal</small>` : ''}</div></div>`;
+      }
     )
     .join('')}</div></div>`;
 }
@@ -3990,6 +4019,43 @@ function openCloseComplaintOtpSheet(complaintId, prevStatus) {
 function bindScreen() {
   document.querySelectorAll('[data-go]').forEach((btn) => {
     btn.onclick = () => goView(btn.dataset.go);
+  });
+  document.querySelectorAll('[data-order-pay]').forEach((btn) => {
+    btn.onclick = async () => {
+      try {
+        const order = (state.orders || []).find((row) => String(row.id) === String(btn.dataset.orderPay));
+        if (!order) throw new Error('Booking not found. Refresh and try again.');
+        await DKExtras.payOnline({
+          entityType: 'order',
+          entityId: order.id,
+          amount: Number(btn.dataset.payAmount),
+          description: `${btn.dataset.payKind === 'advance' ? 'Advance' : 'Balance'} · ${order.code}`
+        });
+        toast('Payment verified and saved');
+        await loadAll();
+        render();
+      } catch (err) {
+        toast(err.message || 'Could not save payment');
+      }
+    };
+  });
+  document.querySelectorAll('[data-order-record]').forEach((btn) => {
+    btn.onclick = async () => {
+      const order = (state.orders || []).find((row) => String(row.id) === String(btn.dataset.orderRecord));
+      if (!order) return toast('Booking not found. Refresh and try again.');
+      const due = Math.max(0, Number(order.amount || 0) - Number(order.amountPaid || 0));
+      const amount = Number(prompt('Amount received (INR)', String(due)));
+      if (!(amount > 0)) return;
+      const method = prompt('Payment method', 'UPI') || 'UPI';
+      try {
+        await API.post('/payments', { entityType: 'order', entityId: order.id, amount, method });
+        toast('Payment receipt saved');
+        await loadAll();
+        render();
+      } catch (err) {
+        toast(err.message || 'Could not save payment');
+      }
+    };
   });
   document.getElementById('newComplaintBtn')?.addEventListener('click', () => openComplaintSheet());
   document.getElementById('refreshComplaintsBtn')?.addEventListener('click', async () => {

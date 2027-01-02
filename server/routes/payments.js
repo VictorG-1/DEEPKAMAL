@@ -30,7 +30,7 @@ router.post('/', requireAuth, requireRole('admin', 'manager'), async (req, res) 
     if (!['quotation', 'order'].includes(entityType)) {
       return res.status(400).json({ error: 'entityType must be quotation or order' });
     }
-    const amt = Number(amount);
+    const amt = Math.round(Number(amount) * 100) / 100;
     const id = Number(entityId);
     if (!(amt > 0) || !Number.isFinite(amt) || !Number.isSafeInteger(id) || id <= 0) {
       return res.status(400).json({ error: 'Valid entityId and amount are required' });
@@ -43,15 +43,16 @@ router.post('/', requireAuth, requireRole('admin', 'manager'), async (req, res) 
         return res.status(400).json({ error: 'Payment exceeds the outstanding balance' });
       }
       const paid = Math.round((Number(quote.amount_paid || 0) + amt) * 100) / 100;
-      const result = await db
-        .prepare(
+      const result = await db.transaction(async (tx) => {
+        const payment = await tx.prepare(
           `INSERT INTO payments (entity_type, entity_id, amount, method, status, reference, notes, created_by)
            VALUES ('quotation', ?, ?, ?, 'Paid', ?, ?, ?)`
-        )
-        .run(quote.id, amt, method || 'UPI', reference || null, notes || null, req.user.id);
-      await db.prepare(`UPDATE quotations SET amount_paid = ?, updated_at = datetime('now') WHERE id = ?`).run(paid, quote.id);
-      await db.prepare(`INSERT INTO activity_log (user_id, message, entity_type, entity_id) VALUES (?, ?, 'payment', ?)`)
-        .run(req.user.id, `${req.user.name} recorded ₹${amt} on ${quote.code}`, result.lastInsertRowid);
+        ).run(quote.id, amt, method || 'UPI', reference || null, notes || null, req.user.id);
+        await tx.prepare(`UPDATE quotations SET amount_paid = ?, updated_at = datetime('now') WHERE id = ?`).run(paid, quote.id);
+        await tx.prepare(`INSERT INTO activity_log (user_id, message, entity_type, entity_id) VALUES (?, ?, 'payment', ?)`)
+          .run(req.user.id, `${req.user.name} recorded ₹${amt} on ${quote.code}`, payment.lastInsertRowid);
+        return payment;
+      });
 
       return res.status(201).json({
         ok: true,
@@ -69,21 +70,28 @@ router.post('/', requireAuth, requireRole('admin', 'manager'), async (req, res) 
     }
 
     const paid = Math.round((Number(order.amount_paid || 0) + amt) * 100) / 100;
-    const paymentStatus = paid >= Number(order.amount) ? 'Paid' : 'Partial';
-    const result = await db
-      .prepare(
+    const paymentStatus = paid >= Number(order.amount) ? 'Paid' : paid >= Number(order.advance_due || 0) ? 'AdvancePaid' : 'AdvanceDue';
+    const balance = Math.max(0, Math.round((Number(order.amount) - paid) * 100) / 100);
+    const result = await db.transaction(async (tx) => {
+      const payment = await tx.prepare(
         `INSERT INTO payments (entity_type, entity_id, amount, method, status, reference, notes, created_by)
          VALUES ('order', ?, ?, ?, 'Paid', ?, ?, ?)`
-      )
-      .run(order.id, amt, method || 'UPI', reference || null, notes || null, req.user.id);
-    await db.prepare(`UPDATE orders SET amount_paid = ?, payment_status = ? WHERE id = ?`).run(paid, paymentStatus, order.id);
+      ).run(order.id, amt, method || 'UPI', reference || null, notes || null, req.user.id);
+      await tx.prepare(
+        `UPDATE orders SET amount_paid = ?, payment_status = ?, balance_due = ?,
+           advance_paid_at = CASE WHEN ? >= advance_due THEN COALESCE(advance_paid_at, CURRENT_TIMESTAMP) ELSE advance_paid_at END,
+           completion_paid_at = CASE WHEN ? >= amount THEN COALESCE(completion_paid_at, CURRENT_TIMESTAMP) ELSE completion_paid_at END
+         WHERE id = ?`
+      ).run(paid, paymentStatus, balance, paid, paid, order.id);
+      return payment;
+    });
 
     res.status(201).json({
       ok: true,
       paymentId: result.lastInsertRowid,
       amountPaid: paid,
       paymentStatus,
-      balance: Math.max(0, Math.round((Number(order.amount) - paid) * 100) / 100)
+      balance
     });
   } catch (err) {
     res.status(500).json({ error: err.message });

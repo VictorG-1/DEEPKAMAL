@@ -10,10 +10,57 @@ function loadRazorpayCheckout() {
     script.onerror = () => reject(new Error('Could not load Razorpay checkout. Check your connection and try again.'));
     document.head.appendChild(script);
   });
+  window.__dkRazorpayCheckoutPromise.catch(() => {
+    window.__dkRazorpayCheckoutPromise = null;
+  });
   return window.__dkRazorpayCheckoutPromise;
 }
 
 window.DKExtras = {
+  async payOnline({ entityType, entityId, amount, description }) {
+    const order = await API.post('/razorpay/order', { entityType, entityId, amount });
+    await loadRazorpayCheckout();
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        fn(value);
+      };
+      try {
+        const checkout = new window.Razorpay({
+          key: order.keyId,
+          amount: order.amount,
+          currency: order.currency || 'INR',
+          name: 'DeepKamal Electrical & Fire Safety',
+          description: description || 'DeepKamal service payment',
+          order_id: order.orderId,
+          handler: async (response) => {
+            try {
+              const result = await API.post('/razorpay/confirm', {
+                paymentId: order.paymentId,
+                razorpayPaymentId: response.razorpay_payment_id,
+                razorpayOrderId: response.razorpay_order_id,
+                razorpaySignature: response.razorpay_signature
+              });
+              finish(resolve, result);
+            } catch (err) {
+              finish(reject, err);
+            }
+          },
+          modal: { ondismiss: () => finish(reject, new Error('Checkout closed; no payment was recorded.')) },
+          theme: { color: '#ef4b2b' }
+        });
+        checkout.on('payment.failed', (event) => {
+          finish(reject, new Error(event?.error?.description || 'Payment was not completed. Please retry.'));
+        });
+        checkout.open();
+      } catch (err) {
+        finish(reject, err);
+      }
+    });
+  },
+
   renderInventory() {
     document.getElementById('eyebrow').textContent = 'Stores';
     document.getElementById('title').textContent = 'Inventory';
@@ -262,8 +309,9 @@ window.DKExtras = {
 
   renderInvoices() {
     document.getElementById('eyebrow').textContent = 'Finance';
-    document.getElementById('title').textContent = 'Invoices & AR';
-    document.getElementById('topCta').innerHTML = `
+    const isCustomer = API.user?.role === 'customer';
+    document.getElementById('title').textContent = isCustomer ? 'My invoices' : 'Invoices & AR';
+    document.getElementById('topCta').innerHTML = isCustomer ? '' : `
       <button class="btn-secondary" type="button" id="addAccountNote">+ Debit / credit note</button>`;
     const rows = state.invoices || [];
     const notes = state.accountNotes || [];
@@ -286,13 +334,14 @@ window.DKExtras = {
             <td>${i.agingDays || 0}d</td>
             <td class="job-actions">
               <button class="btn-secondary" data-inv-pdf="${i.id}">PDF</button>
-              ${['Unpaid', 'Partial'].includes(i.status) ? `<button class="btn-secondary" data-inv-pay="${i.id}">Pay</button>` : ''}
-              ${i.status !== 'CreditNote' ? `<button class="btn-secondary" data-inv-cn="${i.id}">Credit note</button>` : ''}
-              ${i.status !== 'CreditNote' ? `<button class="btn-secondary" data-inv-dn="${i.id}">Debit note</button>` : ''}
+              ${['Unpaid', 'Partial'].includes(i.status) && (!isCustomer || state.razorpay?.enabled) ? `<button class="btn-secondary" data-inv-pay="${i.id}">${isCustomer ? 'Pay online' : 'Record payment'}</button>` : ''}
+              ${isCustomer && ['Unpaid', 'Partial'].includes(i.status) && !state.razorpay?.enabled ? `<span class="muted">Contact DeepKamal to pay</span>` : ''}
+              ${!isCustomer && i.status !== 'CreditNote' ? `<button class="btn-secondary" data-inv-cn="${i.id}">Credit note</button>` : ''}
+              ${!isCustomer && i.status !== 'CreditNote' ? `<button class="btn-secondary" data-inv-dn="${i.id}">Debit note</button>` : ''}
             </td></tr>`
           )
           .join('')}</tbody></table></div>
-      <div class="panel"><div class="panel-h"><div><h2>Debit &amp; credit notes</h2><p>Clients and vendors · GST 0% or 18%</p></div>
+      ${!isCustomer ? `<div class="panel"><div class="panel-h"><div><h2>Debit &amp; credit notes</h2><p>Clients and vendors · GST 0% or 18%</p></div>
         <button class="btn-secondary" type="button" id="refreshAccountNotes">Refresh</button></div>
         <div class="list">${notes.length
           ? notes
@@ -304,7 +353,7 @@ window.DKExtras = {
               )
               .join('')
           : '<div class="empty"><h3>No notes yet</h3><p>Create debit/credit notes for clients or vendors.</p></div>'}</div></div>
-      <div class="panel"><p class="muted" style="margin:0">Full tax invoice or <strong>RA / milestone bill</strong> from quotation detail. Running Account clients can be billed progressively.</p></div>`;
+      <div class="panel"><p class="muted" style="margin:0">Full tax invoice or <strong>RA / milestone bill</strong> from quotation detail. Running Account clients can be billed progressively.</p></div>` : ''}`;
   },
 
   renderProcurement() {
@@ -509,40 +558,13 @@ window.DKExtras = {
         const q = state.quoteDetail;
         const amount = Number(prompt('Pay amount', String(q?.balance || q?.firstPayment || q?.amount || 0)));
         if (!(amount > 0)) return;
-        const order = await API.post('/razorpay/order', {
-          entityType: 'quotation',
-          entityId: q.id,
-          amount
-        });
-        await loadRazorpayCheckout();
-        const checkout = new window.Razorpay({
-          key: order.keyId,
-          amount: order.amount,
-          currency: order.currency || 'INR',
-          name: 'DeepKamal Electrical & Fire Safety',
-          description: `Quotation ${q.code || ''}`,
-          order_id: order.orderId,
-          handler: async (response) => {
-            try {
-              await API.post('/razorpay/confirm', {
-                paymentId: order.paymentId,
-                razorpayPaymentId: response.razorpay_payment_id,
-                razorpayOrderId: response.razorpay_order_id,
-                razorpaySignature: response.razorpay_signature
-              });
-              toast(`Payment of ${money(amount)} verified`);
-              state.quoteDetail = (await API.get(`/quotations/${q.id}`)).quotation;
-              render();
-            } catch (err) {
-              toast(err.message || 'Could not verify payment');
-            }
-          },
-          theme: { color: '#ef4b2b' }
-        });
-        checkout.on('payment.failed', () => toast('Payment was not completed. Please retry or contact DeepKamal.'));
-        checkout.open();
+        await this.payOnline({ entityType: 'quotation', entityId: q.id, amount, description: `Quotation ${q.code || ''}` });
+        toast(`Payment of ${money(amount)} verified and saved`);
+        state.quoteDetail = (await API.get(`/quotations/${q.id}`)).quotation;
+        await loadAll();
+        render();
       } catch (err) {
-        toast(err.message);
+        toast(err.message || 'Could not verify payment');
       }
     });
     document.getElementById('addAsset')?.addEventListener('click', () => this.assetSheet());
@@ -562,12 +584,22 @@ window.DKExtras = {
     });
     document.querySelectorAll('[data-inv-pay]').forEach((btn) => {
       btn.onclick = async () => {
-        const amount = Number(prompt('Payment amount'));
+        const inv = (state.invoices || []).find((i) => String(i.id) === btn.dataset.invPay);
+        if (!inv) return;
+        const amount = Number(prompt('Payment amount (INR)', String(inv.balance || 0)));
         if (!(amount > 0)) return;
-        await API.post(`/invoices/${btn.dataset.invPay}/pay`, { amount, method: 'UPI' });
-        toast('Payment recorded');
-        await loadAll();
-        render();
+        try {
+          if (API.user.role === 'customer') {
+            await this.payOnline({ entityType: 'invoice', entityId: inv.id, amount, description: `Invoice ${inv.code || ''}` });
+          } else {
+            await API.post(`/invoices/${inv.id}/pay`, { amount, method: 'UPI' });
+          }
+          toast('Payment verified and saved');
+          await loadAll();
+          render();
+        } catch (err) {
+          toast(err.message || 'Could not save payment');
+        }
       };
     });
     document.querySelectorAll('[data-inv-cn]').forEach((btn) => {

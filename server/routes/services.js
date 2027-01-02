@@ -105,6 +105,9 @@ router.get('/orders', requireAuth, async (req, res) => {
       code: o.code,
       service: o.service_name,
       amount: o.amount,
+      amountPaid: Number(o.amount_paid || 0),
+      advanceDue: Number(o.advance_due || 0),
+      balanceDue: Number(o.balance_due != null ? o.balance_due : Number(o.amount || 0) - Number(o.amount_paid || 0)),
       status: o.status,
       paymentStatus: o.payment_status,
       site: o.address || o.site_name || o.client_name || '—',
@@ -152,9 +155,10 @@ router.post('/orders', requireAuth, async (req, res) => {
   const advancePct = 50;
   const advanceDue = Math.round(Number(service.price) * (advancePct / 100) * 100) / 100;
   const balanceDue = Math.round((Number(service.price) - advanceDue) * 100) / 100;
-  const payNow = req.body?.payNow !== false;
-  const amountPaid = payNow ? advanceDue : 0;
-  const paymentStatus = payNow ? 'AdvancePaid' : 'AdvanceDue';
+  // Booking an order is not proof of payment. Always leave the advance due
+  // until a verified gateway callback or staff-recorded receipt is persisted.
+  const amountPaid = 0;
+  const paymentStatus = 'AdvanceDue';
   const result = await db
     .prepare(
       `INSERT INTO orders (
@@ -178,14 +182,8 @@ router.post('/orders', requireAuth, async (req, res) => {
       advancePct,
       advanceDue,
       balanceDue,
-      payNow ? new Date().toISOString() : null
+      null
     );
-  if (payNow) {
-    await db.prepare(
-      `INSERT INTO payments (entity_type, entity_id, amount, method, status, reference, notes, created_by)
-       VALUES ('order', ?, ?, 'UPI', 'Paid', ?, '50% advance', ?)`
-    ).run(result.lastInsertRowid, advanceDue, `ADV-${code}`, user.id);
-  }
 
   const ticketIns = await db.prepare(
     `INSERT INTO tickets (code, title, description, client_id, site_id, priority, status, created_by, updated_at, order_id, crew_required, work_type)
@@ -193,7 +191,7 @@ router.post('/orders', requireAuth, async (req, res) => {
   ).run(
     `${code}-T`,
     service.name,
-    `Customer order ${code}${address ? ' · ' + address : ''}${slot ? ' · ' + slot : ''} · 50% advance ${payNow ? 'paid' : 'due'}`,
+    `Customer order ${code}${address ? ' · ' + address : ''}${slot ? ' · ' + slot : ''} · 50% advance due`,
     clientId,
     resolvedSiteId,
     user.id,
@@ -224,27 +222,22 @@ router.post('/orders', requireAuth, async (req, res) => {
 });
 
 /** Pay remaining 50% on completion */
-router.post('/orders/:id/pay-balance', requireAuth, async (req, res) => {
+router.post('/orders/:id/pay-balance', requireAuth, requireRole('admin', 'manager'), async (req, res) => {
   const order = await db.prepare('SELECT * FROM orders WHERE id = ?').get(req.params.id);
   if (!order) return res.status(404).json({ error: 'Order not found' });
-  if (req.user.role === 'customer' && order.customer_user_id !== req.user.id) {
-    return res.status(403).json({ error: 'Not your order' });
-  }
   const due = Math.max(0, Number(order.amount) - Number(order.amount_paid || 0));
   if (!(due > 0)) return res.json({ ok: true, paymentStatus: 'Paid', amountPaid: order.amount_paid });
 
   const paid = Number(order.amount_paid || 0) + due;
-  await db
-    .prepare(
+  await db.transaction(async (tx) => {
+    await tx.prepare(
       `UPDATE orders SET amount_paid = ?, payment_status = 'Paid', balance_due = 0, completion_paid_at = datetime('now'), status = 'COMPLETED' WHERE id = ?`
-    )
-    .run(paid, order.id);
-  await db
-    .prepare(
+    ).run(paid, order.id);
+    await tx.prepare(
       `INSERT INTO payments (entity_type, entity_id, amount, method, status, reference, notes, created_by)
-       VALUES ('order', ?, ?, 'UPI', 'Paid', ?, '50% on completion', ?)`
-    )
-    .run(order.id, due, `BAL-${order.code}`, req.user.id);
+       VALUES ('order', ?, ?, 'UPI', 'Paid', ?, 'Balance received by staff', ?)`
+    ).run(order.id, due, `BAL-${order.code}`, req.user.id);
+  });
 
   res.json({ ok: true, amountPaid: paid, paidNow: due, paymentStatus: 'Paid' });
 });

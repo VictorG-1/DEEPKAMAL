@@ -198,6 +198,9 @@ app.get('*', (req, res, next) => {
 });
 
 app.use((err, _req, res, _next) => {
+  if (err?.code === 'PAYROLL_SCHEMA_MISSING') {
+    return res.status(503).json({ error: err.message, code: err.code });
+  }
   if (err?.code === 'LIMIT_FILE_SIZE') {
     return res.status(413).json({ error: 'Site photos must be 2.5 MB or smaller. Compress the image and retry.' });
   }
