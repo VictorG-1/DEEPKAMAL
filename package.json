@@ -14,6 +14,7 @@
     "reset-db": "node scripts/reset-db.js",
     "import-people": "node scripts/import-people.js",
     "db:check": "node scripts/db-check.js",
+    "db:audit": "node scripts/db-check.js",
     "supabase:check": "node scripts/check-supabase.js",
     "backup": "node scripts/backup-db.js",
     "backup:nightly": "node scripts/nightly-backup.js",

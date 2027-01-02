@@ -3,6 +3,7 @@ require('../server/db');
 const db = require('../server/db');
 const { loadEnv } = require('../server/lib/supabase');
 const { combirdsConfigured } = require('../server/lib/combirds-sms');
+const { auditSchema } = require('../server/lib/schema-audit');
 
 (async () => {
   const env = loadEnv();
@@ -32,16 +33,26 @@ const { combirdsConfigured } = require('../server/lib/combirds-sms');
     add('owner account', false, e.message);
   }
 
-  for (const table of ['otp_codes', 'ticket_crew', 'partner_wage_rates', 'partner_wage_payments']) {
-    try {
-      const row = await db.prepare(`SELECT to_regclass('public.${table}') AS t`).get();
-      add(table, Boolean(row?.t), row?.t || 'missing');
-    } catch (e) {
-      add(table, false, e.message);
+  try {
+    const schema = await auditSchema(db);
+    const schemaOk = schema.ok && Boolean(schema.database.public_usage);
+    const security = schema.securitySummary;
+    const details = [];
+    if (schema.missingTables.length) details.push(`missing tables: ${schema.missingTables.join(', ')}`);
+    if (schema.missingColumns.length) details.push(`missing columns: ${schema.missingColumns.join(', ')}`);
+    if (security && !security.ok) {
+      details.push(`security: RLS off on ${security.rlsDisabled}/${security.tableCount} tables; anon can select ${security.rlsOffAnonReadable.length}; app bypasses RLS=${Boolean(schema.database.bypass_rls)}`);
     }
+    const detail = schemaOk
+      ? `${schema.publicTableCount} public tables match ${schema.migrationCount} migrations; RLS/security checks pass`
+      : details.join('; ') || 'public schema privileges are incomplete';
+    add('database schema', schemaOk, detail);
+  } catch (e) {
+    add('database schema', false, e.message);
   }
 
   console.log(JSON.stringify(out, null, 2));
+  await db.close();
   process.exit(out.ok ? 0 : 1);
 })().catch((e) => {
   console.error(e);
